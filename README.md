@@ -1,4 +1,4 @@
-# speech-pipe
+# hopflow
 
 Zero-GIL Rust + PyO3 real-time speech pre/post-processing engine for streaming ASR and TTS (WIP).
 
