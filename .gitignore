@@ -1,0 +1,17 @@
+# Rust
+/target/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+
+# Audio artifacts & OS files
+*.wav
+*.flac
+*.mp3
+.DS_Store
