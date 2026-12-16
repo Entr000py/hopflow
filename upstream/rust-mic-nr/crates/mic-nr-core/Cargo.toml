@@ -1,0 +1,22 @@
+[package]
+name = "mic-nr-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+authors.workspace = true
+description = "Pure-Rust dual-mic noise reduction core (algorithm modules)"
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+mic-nr-apm = { workspace = true }
+
+[features]
+default = []
+# Forwarded for consumers that enable real WebRTC APM.
+webrtc = ["mic-nr-apm/webrtc"]

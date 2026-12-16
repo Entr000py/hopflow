@@ -1,0 +1,34 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/mic-nr-core",
+    "crates/mic-nr-apm",
+    "crates/mic-nr-ffi",
+    "crates/mic-nr-jni",
+    "crates/mic-nr-tools",
+]
+default-members = [
+    "crates/mic-nr-core",
+    "crates/mic-nr-apm",
+    "crates/mic-nr-ffi",
+    "crates/mic-nr-jni",
+    "crates/mic-nr-tools",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT OR Apache-2.0"
+publish = false
+repository = "https://github.com/Entr000py/rust-mic-nr"
+homepage = "https://github.com/Entr000py/rust-mic-nr"
+readme = "README.md"
+authors = ["rust-mic-nr contributors"]
+description = "Rust dual-mic noise reduction core with a stable C ABI (OEM dual-track)"
+keywords = ["audio", "noise-reduction", "beamforming", "ffi", "android"]
+categories = ["multimedia::audio", "api-bindings"]
+
+[workspace.dependencies]
+mic-nr-core = { path = "crates/mic-nr-core" }
+mic-nr-apm = { path = "crates/mic-nr-apm" }

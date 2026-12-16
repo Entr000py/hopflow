@@ -1,0 +1,24 @@
+[package]
+name = "mic-nr-apm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+authors.workspace = true
+description = "WebRTC APM facade for mic-nr (stub by default)"
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = ["stub"]
+# Host-friendly no-op processor (no shared libraries required).
+stub = []
+# Compile/link APM C shim + prebuilt libwebrtc-audio-processing-2 (Android).
+webrtc = ["dep:cc"]
+
+[build-dependencies]
+cc = { version = "1.2", optional = true }

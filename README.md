@@ -16,3 +16,16 @@ Included reusable parts:
 - `LICENSE`, `README.md`, `pyproject.toml` (upstream license, parameters, and dependency metadata)
 
 Excluded non-reusable assets: `assets/Qwen3_TTS.pdf`, `bogd-sample.wav`, `finetuning/`, `qwen_tts/cli/demo.py`, `qwen_tts/core/tokenizer_25hz/`, and `.github/`.
+
+## Staged upstream reference (`upstream/rust-mic-nr/`)
+
+Files under `upstream/rust-mic-nr/` are copied verbatim without modification from `https://github.com/Entr000py/rust-mic-nr` at commit `093b8e208ada6196864216d731a7138bf44fd91e` (MIT OR Apache-2.0, see `upstream/rust-mic-nr/LICENSE`, `LICENSE-MIT`, `LICENSE-APACHE`, and `THIRD_PARTY_NOTICES.md`).
+
+Included reusable parts:
+
+- `crates/mic-nr-core/` (`src/voice_enhance.rs` 16-band Wiener filter + `spp_bin` + sqrt-Hann OLA, `src/beamformer.rs`, `src/postfilter.rs`, `src/fft.rs`, `src/audio_utils.rs` including `soft_limit`, `src/config.rs`, `src/engine.rs`, `src/lib.rs`, `tests/engine_pipeline.rs`, `examples/process_silence.rs`, `Cargo.toml`)
+- `crates/mic-nr-apm/` (`src/lib.rs` host `StubApm` and `ApmProcessor` trait required by `mic-nr-core`, `Cargo.toml`)
+- `crates/mic-nr-tools/` (`src/lib.rs`, `src/bin/mic_nr_mae.rs`, `src/bin/mic_nr_process_wav.rs`, `src/bin/mic_nr_smoke.rs`, `tests/cli_bins.rs`, `Cargo.toml` — WAV I/O and host MAE regression reference tools)
+- `LICENSE`, `LICENSE-MIT`, `LICENSE-APACHE`, `THIRD_PARTY_NOTICES.md`, `README.md`, `Cargo.toml`, `rust-toolchain.toml`, `rustfmt.toml` (upstream license, notices, and workspace metadata)
+
+Excluded non-reusable assets: `crates/mic-nr-ffi/`, `crates/mic-nr-jni/`, `crates/mic-nr-apm/build.rs`, `crates/mic-nr-apm/src/ffi.rs`, `crates/mic-nr-apm/src/webrtc_backend.rs`, `apm-c-shim/`, `include/mic_nr/mic_nr.h`, `docs/`, `.github/`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `Cargo.lock`, and `.gitignore`.
