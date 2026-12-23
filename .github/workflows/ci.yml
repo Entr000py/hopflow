@@ -24,6 +24,9 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.85.0"
+          components: rustfmt, clippy
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -69,6 +72,7 @@ jobs:
         if: matrix.manylinux == ''
         uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.85.0"
           targets: ${{ matrix.target }}
 
       - name: Build abi3 wheel with maturin
