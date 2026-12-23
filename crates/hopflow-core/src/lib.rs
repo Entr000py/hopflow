@@ -11,10 +11,12 @@
 
 pub mod clock;
 pub mod framer;
+pub mod resampler;
 pub mod types;
 
 pub use clock::SampleClock;
 pub use framer::FrameFramer;
+pub use resampler::StreamingResampler;
 pub use types::{i16_le_bytes_to_f32, i16_slice_to_f32, Channels, HopflowError, SampleRate};
 
 /// Crate version string from Cargo metadata.

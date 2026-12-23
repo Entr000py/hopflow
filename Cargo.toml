@@ -23,6 +23,7 @@ categories = ["multimedia::audio", "api-bindings"]
 hopflow-core = { path = "crates/hopflow-core" }
 hopflow-denoise = { path = "crates/hopflow-denoise" }
 pyo3 = { version = "0.24", features = ["abi3-py310"] }
+rubato = "0.16"
 
 [profile.release]
 lto = "thin"

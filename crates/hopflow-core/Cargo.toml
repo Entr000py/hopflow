@@ -14,3 +14,4 @@ categories.workspace = true
 
 [dependencies]
 hopflow-denoise = { workspace = true }
+rubato = { workspace = true }
