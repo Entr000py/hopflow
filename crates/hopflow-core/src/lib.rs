@@ -11,6 +11,7 @@
 
 pub mod clock;
 pub mod dsp;
+pub mod egress;
 pub mod framer;
 pub mod resampler;
 pub mod stitcher;
@@ -21,6 +22,7 @@ pub use dsp::{
     soft_limit_in_place, soft_limit_sample, CrossfadeWindow, DcBlocker,
     DEFAULT_EGRESS_LIMITER_THRESHOLD, MIC_NR_LIMITER_THRESHOLD_NORM,
 };
+pub use egress::{EgressConfig, EgressPipeline};
 pub use framer::FrameFramer;
 pub use resampler::StreamingResampler;
 pub use stitcher::{SlidingWindowConfig, SlidingWindowStitcher};
