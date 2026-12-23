@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-check:
+    name: Rust fmt, clippy & test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run Rust unit tests
+        run: cargo test --workspace
+
+  wheels:
+    name: Build & smoke-test wheel (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            manylinux: "2_28"
+          - name: macos-arm64
+            os: macos-14
+            target: aarch64-apple-darwin
+            manylinux: ""
+          - name: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            manylinux: ""
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Rust toolchain (host builds)
+        if: matrix.manylinux == ''
+        uses: dtolnay/rust-toolchain@master
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build abi3 wheel with maturin
+        uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          args: --release --out dist
+          manylinux: ${{ matrix.manylinux }}
+          sccache: "false"
+
+      - name: Verify wheel metadata and size (< 5 MB)
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          wheels = sorted(Path("dist").glob("*.whl"))
+          assert len(wheels) == 1, f"Expected 1 wheel, found: {wheels}"
+          whl = wheels[0]
+          size_bytes = whl.stat().st_size
+          size_mb = size_bytes / (1024 * 1024)
+          print(f"Built wheel: {whl.name} ({size_mb:.2f} MB / {size_bytes} bytes)")
+          assert "cp310-abi3" in whl.name, f"Expected cp310-abi3 wheel, got {whl.name}"
+          assert size_bytes < 5 * 1024 * 1024, f"Wheel exceeds 5 MB limit: {size_mb:.2f} MB"
+          PY
+
+      - name: Install wheel and run Python smoke tests
+        shell: bash
+        run: |
+          python -m venv .smoke-venv
+          if [ -f .smoke-venv/Scripts/python.exe ]; then
+            VENV_PY=".smoke-venv/Scripts/python.exe"
+          else
+            VENV_PY=".smoke-venv/bin/python"
+          fi
+          "$VENV_PY" -m pip install --upgrade pip pytest
+          "$VENV_PY" -m pip install dist/*.whl
+          "$VENV_PY" -m pytest -v tests/test_smoke.py
+          "$VENV_PY" -c "import hopflow; print('hopflow', hopflow.__version__, hopflow.build_info())"
+
+      - name: Upload wheel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.name }}
+          path: dist/*.whl
