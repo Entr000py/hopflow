@@ -1,0 +1,46 @@
+[build-system]
+requires = ["maturin>=1.8.3,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "hopflow"
+dynamic = ["version"]
+description = "Zero-GIL Rust + PyO3 real-time speech pre/post-processing engine for streaming ASR and TTS"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE", "THIRD_PARTY_NOTICES.md"]
+authors = [{ name = "hopflow contributors" }]
+keywords = ["audio", "speech", "dsp", "asr", "tts", "streaming", "rust"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Rust",
+    "Topic :: Multimedia :: Sound/Audio :: Speech",
+]
+dependencies = ["numpy>=1.24"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "maturin>=1.8.3,<2.0"]
+
+[project.urls]
+Homepage = "https://github.com/Entr000py/hopflow"
+Repository = "https://github.com/Entr000py/hopflow"
+
+[tool.maturin]
+manifest-path = "crates/hopflow-py/Cargo.toml"
+python-source = "python"
+module-name = "hopflow._hopflow"
+include = [
+    { path = "LICENSE-MIT", format = "sdist" },
+    { path = "LICENSE-APACHE", format = "sdist" },
+    { path = "THIRD_PARTY_NOTICES.md", format = "sdist" },
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

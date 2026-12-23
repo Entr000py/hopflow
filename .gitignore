@@ -4,8 +4,12 @@
 # Python
 __pycache__/
 *.py[cod]
+*.so
+*.pyd
 *.egg-info/
+.pytest_cache/
 .venv/
+.smoke-venv/
 venv/
 dist/
 build/
