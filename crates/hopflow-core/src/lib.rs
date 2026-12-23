@@ -1,12 +1,21 @@
 //! Core streaming audio pre/post-processing engine for `hopflow`.
 //!
 //! This crate hosts the pure-Rust streaming primitives:
-//! - fixed-hop framing (`FrameFramer`) and sample-accurate clock ledger
-//! - pre-allocated streaming resampling
+//! - validated audio domain types and PCM boundary conversion
+//! - fixed-hop framing (`FrameFramer`) and sample-accurate clock ledger (`SampleClock`)
+//! - pre-allocated streaming resampling (`StreamingResampler`)
 //! - zero-dependency VAD segmentation with pre-roll ring buffer
 //! - streaming TTS egress crossfading, DC removal, soft limiting, and sliding-window stitching
 
 #![forbid(unsafe_code)]
+
+pub mod clock;
+pub mod framer;
+pub mod types;
+
+pub use clock::SampleClock;
+pub use framer::FrameFramer;
+pub use types::{i16_le_bytes_to_f32, i16_slice_to_f32, Channels, HopflowError, SampleRate};
 
 /// Crate version string from Cargo metadata.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -20,7 +29,7 @@ pub const SUPPORTED_SAMPLE_RATES_HZ: &[u32] = &[16_000, 24_000, 44_100, 48_000];
 /// Returns whether a sample rate is in the default supported set.
 #[must_use]
 pub fn is_supported_sample_rate(sample_rate_hz: u32) -> bool {
-    SUPPORTED_SAMPLE_RATES_HZ.contains(&sample_rate_hz)
+    SampleRate::from_hz(sample_rate_hz).is_ok()
 }
 
 #[cfg(test)]
