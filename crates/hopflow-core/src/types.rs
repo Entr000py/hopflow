@@ -159,6 +159,30 @@ pub enum HopflowError {
     },
     /// Little-endian 16-bit PCM byte slice has an odd length.
     InvalidPcmBytesLength(usize),
+    /// Crossfade duration in milliseconds is negative, NaN, infinite, or out of range.
+    InvalidCrossfadeMs,
+    /// Output frame duration in milliseconds is non-positive, NaN, infinite, or out of range.
+    InvalidFrameMs,
+    /// Jitter buffer capacity in milliseconds is non-positive, NaN, infinite, or smaller than one frame.
+    InvalidJitterCapacityMs,
+    /// Soft-limiter threshold is outside `(0.0, 1.0]` or NaN.
+    InvalidLimiterThreshold,
+    /// Sliding-window stitcher configuration is invalid.
+    InvalidSlidingWindowConfig {
+        /// Configured or requested emitted frames per step.
+        emit_every_frames: usize,
+        /// Configured or actual decode window length in frames.
+        decode_window_frames: usize,
+        /// Samples per codec frame.
+        samples_per_frame: usize,
+    },
+    /// Decoded audio window contains fewer samples than required by the stitcher step.
+    DecodedWindowTooShort {
+        /// Actual slice length in samples.
+        actual: usize,
+        /// Minimum required slice length in samples.
+        required: usize,
+    },
     /// Resampler construction failed.
     ResamplerInit(String),
     /// Resampler processing failed.
@@ -188,6 +212,34 @@ impl fmt::Display for HopflowError {
             }
             Self::InvalidPcmBytesLength(len) => {
                 write!(f, "16-bit PCM byte length {len} must be even")
+            }
+            Self::InvalidCrossfadeMs => {
+                f.write_str("crossfade duration in ms must be finite and non-negative")
+            }
+            Self::InvalidFrameMs => {
+                f.write_str("frame duration in ms must be finite and greater than zero")
+            }
+            Self::InvalidJitterCapacityMs => f.write_str(
+                "jitter buffer capacity in ms must be finite, positive, and at least one frame",
+            ),
+            Self::InvalidLimiterThreshold => {
+                f.write_str("soft-limiter threshold must be finite and within (0.0, 1.0]")
+            }
+            Self::InvalidSlidingWindowConfig {
+                emit_every_frames,
+                decode_window_frames,
+                samples_per_frame,
+            } => {
+                write!(
+                    f,
+                    "invalid sliding window config (emit_every_frames={emit_every_frames}, decode_window_frames={decode_window_frames}, samples_per_frame={samples_per_frame})"
+                )
+            }
+            Self::DecodedWindowTooShort { actual, required } => {
+                write!(
+                    f,
+                    "decoded window length {actual} is shorter than required {required} samples"
+                )
             }
             Self::ResamplerInit(msg) => write!(f, "failed to initialize resampler: {msg}"),
             Self::ResamplerProcess(msg) => write!(f, "resampler processing failed: {msg}"),

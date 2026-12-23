@@ -10,13 +10,20 @@
 #![forbid(unsafe_code)]
 
 pub mod clock;
+pub mod dsp;
 pub mod framer;
 pub mod resampler;
+pub mod stitcher;
 pub mod types;
 
 pub use clock::SampleClock;
+pub use dsp::{
+    soft_limit_in_place, soft_limit_sample, CrossfadeWindow, DcBlocker,
+    DEFAULT_EGRESS_LIMITER_THRESHOLD, MIC_NR_LIMITER_THRESHOLD_NORM,
+};
 pub use framer::FrameFramer;
 pub use resampler::StreamingResampler;
+pub use stitcher::{SlidingWindowConfig, SlidingWindowStitcher};
 pub use types::{i16_le_bytes_to_f32, i16_slice_to_f32, Channels, HopflowError, SampleRate};
 
 /// Crate version string from Cargo metadata.
