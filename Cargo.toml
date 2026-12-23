@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/hopflow-core",
+    "crates/hopflow-denoise",
+    "crates/hopflow-py",
+]
+exclude = ["upstream"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Entr000py/hopflow"
+homepage = "https://github.com/Entr000py/hopflow"
+readme = "README.md"
+authors = ["hopflow contributors"]
+keywords = ["audio", "speech", "dsp", "asr", "tts"]
+categories = ["multimedia::audio", "api-bindings"]
+
+[workspace.dependencies]
+hopflow-core = { path = "crates/hopflow-core" }
+hopflow-denoise = { path = "crates/hopflow-denoise" }
+pyo3 = { version = "0.24", features = ["abi3-py310"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+strip = "symbols"
