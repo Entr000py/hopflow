@@ -1,9 +1,9 @@
-# hopflow v0.1 产品需求文档（PRD）
+# hopflow 产品需求文档（PRD）
 
 | 字段 | 内容 |
 | --- | --- |
 | 产品名称 | `hopflow` |
-| 文档版本 | v0.1 |
+| 文档版本 | v0.2（v0.1.0 已发布，当前迭代为 v0.2，含 v0.3 神经 VAD 规划） |
 | 状态 | Draft |
 | 仓库地址 | `https://github.com/Entr000py/hopflow` |
 | 目标形态 | 纯 Rust 核心库加 PyO3 与 maturin Python 扩展包（Python 3.10 及以上） |
@@ -101,15 +101,169 @@
 - 每个 `IngressPipeline` 与 `EgressPipeline` 实例独占内部缓冲与滤波状态，零全局可变静态变量。
 - 提供 `reset()` 方法复用已分配内存，供长连接会话切换或打断（barge-in）后零分配清零状态。
 
-### 4.8 P1 延后需求（v0.2 规划）
+### 4.8 延后需求
 
-- 可选 Cargo feature `silero-vad`（基于 `ort` 加载 Silero-VAD ONNX 模型），作为高噪环境下的神经网络 VAD 备选。
-- 可选 Cargo feature `webrtc-apm`，对接 `rust-mic-nr` 的 Android 或 Linux 预编译 WebRTC APM 路径。
-- 流式 EBU R128 响度归一化（LUFS）与 Opus 帧打包辅助模块。
+- 神经 VAD 升级不再采用捆绑 `ort` / ONNX Runtime 的重依赖方案，已改为纯 Rust 内置超轻量蒸馏模型路线，详见第 6 节 v0.3 规划。
+- 可选 Cargo feature `webrtc-apm`（对接 `rust-mic-nr` 的 Android 或 Linux 预编译 WebRTC APM 路径）与 Opus 帧打包辅助模块仍保持延后，不纳入 v0.2 或 v0.3 核心范围。
 
-## 5. 公共接口与架构规划
+## 5. v0.2 增量需求（Egress 首包前导静音裁剪与流式响度归一化）
 
-### 5.1 Python 接口契约
+v0.1.0 已交付核心 Ingress/Egress 管线、三端 `cp310-abi3` wheel CI/Release 与 Colab L4 实测验收。v0.2 聚焦流式 TTS 下行的两项实测痛点，在不引入新 Cargo 外部依赖、不破坏 v0.1 默认输出逐样本兼容的前提下，补齐首音延迟裁剪与跨句响度一致性控制。
+
+### 5.1 解决的问题与目标边界
+
+- **首包前导静音拖慢 TTFA**。部分自回归或流式 TTS 模型在首块音频开头会输出 50 至 150 ms 近静音填充，直接透传会白白拉高首音感知延迟。
+- **跨句与跨音色响度跳变**。在线语音 Agent 连续合成多句话、切换参考音色或情绪时，各句平均响度常相差 6 至 15 LU，客户端播放忽大忽小。
+- **非目标**。v0.2 不做离线两遍遍历（two-pass）响度分析，不引入前瞻缓冲增加稳态算法延迟，不修改 `IngressPipeline` 信号链，也不新增外部系统库或第三方 Rust DSP crate。
+
+### 5.2 下行信号链顺序与状态机
+
+`EgressPipeline::push_with_eos` 在 v0.2 中的完整处理顺序如下。
+
+```text
+输入 chunk
+  -> [1] LeadingSilenceTrimmer（仅句首 Trimming 态生效，入声后零拷贝直通）
+  -> [2] Crossfader（v0.1 既有 Hann / sqrt-Hann / Linear 重叠相加与 EOS 尾淡出）
+  -> [3] DcBlocker（v0.1 既有一阶高通去直流）
+  -> [4] LoudnessNormalizer（K-weighting 瞬时响度估计 + 静音门限冻结 + 平滑增益）
+  -> [5] SoftLimiter（v0.1 既有二次软拐点限幅，兜底防削波）
+  -> [6] SPSC JitterBuffer + frame_ms 固定帧切分
+```
+
+顺序依据如下。
+
+1. `LeadingSilenceTrimmer` 位于交叉淡入之前，避免把句首静音送入抖动缓冲或与后续块混合。
+2. `LoudnessNormalizer` 位于 `DcBlocker` 之后、`SoftLimiter` 之前。先去直流避免偏移拉高能量估计，再在限幅前做增益补偿，确保正增益提升小声语音时瞬态峰值由 `SoftLimiter` 兜底，不会削波溢出。
+3. 生命周期与 `DcBlocker` 保持一致。调用 `reset()` 或经 `Flushed` 状态进入新一句 `Streaming` 时，`LeadingSilenceTrimmer` 重新回到 `Trimming` 态，`LoudnessNormalizer` 复位滤波状态与当前增益，保证单句行为确定且无跨会话污染。
+
+### 5.3 首包前导静音裁剪（`LeadingSilenceTrimmer`）
+
+- **默认关闭**。`trim_leading_silence = false`，确保未显式开启时输出与 v0.1 逐样本一致。
+- **状态机**。包含 `Trimming` 与 `Active` 两态。进入 `Active` 后对本句剩余所有分块直接返回原切片引用，零额外延迟与零拷贝。
+- **跨分块静音与防卡死上限**。前导静音可能横跨多个分块（例如 chunk 0 全静音 80 ms，chunk 1 前 40 ms 静音后起声）。维护 `trimmed_samples` 计数；当窗口 RMS 达到 `leading_silence_threshold_db`（默认 `-45.0` dBFS）或累计裁剪达到 `max_leading_trim_ms`（默认 `300.0` ms）时立即切入 `Active` 态，防止极低声耳语或全静音流无限阻塞。
+- **句首辅音保护与无咔哒起音**。在 `Trimming` 态用预分配固定容量环形缓冲保留最近 `leading_trim_keep_ms`（默认 `10.0` ms）样本。触发入声时把保留缓冲拼在起声点之前输出；若本句实际发生过裁剪（`trimmed_samples > 0`），对起音前 `2.0` ms 施加半 Hann 淡入，消除截断台阶爆音。
+- **全静音 EOS 处理**。若整句均未超过阈值便收到 `is_eos = true` 或调用 `flush()`，丢弃静音段（或仅清空状态）并正常完成冲刷，不残留缓冲样本。
+- **可观测属性**。暴露 `leading_trimmed_samples` 与 `leading_trimmed_ms`，返回本句实际裁掉的前导静音长度，方便基准脚本与线上埋点直接统计 TTFA 节省量。
+
+### 5.4 流式响度归一化（`LoudnessNormalizer`）
+
+- **默认关闭**。`target_lufs = None`，仅当显式传入目标响度（例如 `-18.0` 或 `-16.0` LUFS）时启用。
+- **纯 Rust K-weighting 滤波（ITU-R BS.1770-4）**。串联两级 Direct Form II Transposed 双二阶滤波器（高频搁架预加重 + RLB 低切），按 `SampleRate`（16 kHz、24 kHz、44.1 kHz、48 kHz）在初始化时计算精确双线性变换系数，热路径零堆分配。
+- **因果瞬时响度跟踪与静音门限冻结**。使用时间常数 400 ms 的指数移动均方能量（对齐 BS.1770 瞬时窗）估计当前 `estimated_lufs`。当短时能量低于静音门限 `loudness_gate_lufs`（默认 `-50.0` LUFS）时冻结目标增益，避免句中停顿或句尾淡出把底噪泵大。
+- **非对称平滑与增益上下限**。
+	- 增益上下限由 `loudness_max_gain_db`（默认 `+12.0` dB）和 `loudness_min_gain_db`（默认 `-12.0` dB）约束，防止极弱噪声被过度放大或强瞬态被过度压低。
+	- 衰减起控使用 `loudness_attack_ms`（默认 `20.0` ms，遇大声快速压低以保护听感与峰值余量），恢复释放使用 `loudness_release_ms`（默认 `200.0` ms，避免音节间出现呼吸泵音）。
+	- 句首刚越过静音门限的初始窗口内采用较短初始化常数，使单句在约 150 至 300 ms 内稳定接近目标响度。
+	- 逐样本平滑乘以当前增益，保证无阶梯拉链噪点（zipper noise），且不增加任何前瞻延迟。
+- **可观测属性**。暴露 `current_gain_db`（未启用时为 `0.0`）与 `estimated_lufs`（未启用或尚未越过门限时为 `None`）。
+
+### 5.5 边界校验与错误类型
+
+在 `HopflowError` 与 `EgressPipeline::new`（以及 Python 侧 `ValueError`）增加显式配置校验，非法参数在构造期即失败。
+
+- `leading_silence_threshold_db` 必须为有限值且位于 `[-90.0, 0.0]`。
+- `max_leading_trim_ms` 必须为有限值且位于 `[0.0, 5000.0]`；`leading_trim_keep_ms` 必须为有限值且位于 `[0.0, 100.0]`。
+- `target_lufs` 启用时必须为有限值且位于 `[-40.0, -5.0]`。
+- `loudness_gate_lufs` 必须为有限值且小于 `target_lufs`（范围 `[-80.0, -10.0]`）。
+- `loudness_max_gain_db` 必须位于 `[0.0, 24.0]`，`loudness_min_gain_db` 必须位于 `[-24.0, 0.0]`。
+- `loudness_attack_ms` 与 `loudness_release_ms` 必须为有限正数且位于 `[1.0, 5000.0]`。
+
+### 5.6 v0.2 Python 接口增量
+
+在 `EgressPipeline` 保留全部 v0.1 位置参数不变，仅新增向后兼容的关键字参数与只读属性。
+
+```python
+egress = EgressPipeline(
+	sample_rate=24000,
+	crossfade_ms=10.0,
+	window="hann",
+	soft_limit=True,
+	frame_ms=20.0,
+	dc_block=True,
+	trim_leading_silence=True,
+	leading_silence_threshold_db=-45.0,
+	max_leading_trim_ms=300.0,
+	leading_trim_keep_ms=10.0,
+	target_lufs=-18.0,
+	loudness_gate_lufs=-50.0,
+	loudness_max_gain_db=12.0,
+	loudness_min_gain_db=-12.0,
+	loudness_attack_ms=20.0,
+	loudness_release_ms=200.0,
+)
+
+out = egress.push(tts_chunk)
+print(egress.leading_trimmed_ms, egress.current_gain_db, egress.estimated_lufs)
+```
+
+### 5.7 v0.2 量化验收标准
+
+| 验收维度 | 具体指标与阈值 | 验证方式与环境 |
+| --- | --- | --- |
+| 下行全链路单块耗时 | 24 kHz 20 ms 分块开启 Hann 交叉淡入、去直流、前导裁剪、LUFS 归一化与软限幅，P99 耗时小于 0.1 ms | 本地 CPU Rust `measure_p99` / Criterion |
+| 前导静音裁剪精度与无爆音 | 120 ms 低噪静音接 440 Hz 语音输入时，裁剪后剩余前导静音不超过 `leading_trim_keep_ms + 5 ms`，起音首样本绝对值小于 0.01；全静音流在 `max_leading_trim_ms` 或 EOS 正常退出 | 纯 Rust 与 Python 确定性单元测试 |
+| K-weighting 频响一致性 | 16 kHz、24 kHz、44.1 kHz、48 kHz 下 100 Hz、1 kHz、4 kHz 频响相对 BS.1770-4 理论值误差小于 0.3 dB | 纯 Rust 单元测试 |
+| 响度收敛与静音冻结 | `-30 LUFS` 与 `-8 LUFS` 两段连续语音经 `-18 LUFS` 归一化后，稳态输出与目标误差均不超过 1.5 LU，两段输出差收敛至不超过 2.0 LU；500 ms 句中静音停顿底噪抬升小于 0.5 dB | 纯 Rust 与 Python 确定性单元测试 |
+| 防削波与向后兼容 | 任意满幅瞬态峰值严格不超过 `soft_limit_threshold`；关闭新开关时输出与 v0.1 逐样本一致；`reset()` 后重复推流完全确定 | 纯 Rust 与 Python 回归测试 |
+| TTS 端到端保真 | `Qwen3-TTS-12Hz-1.7B-Base` 流式输出开启 `trim_leading_silence=True` 与 `target_lufs=-18.0` 后，UTMOS 相对 v0.1 `hopflow(hann)` 降幅不超过 0.05，跨提示词输出响度方差下降 | Colab L4 `benchmarks/bench_qwen3_e2e.ipynb` |
+| 包体与依赖约束 | 不新增外部 Cargo crate，`Cargo.lock` 零新增外部依赖，三端 `cp310-abi3` wheel 体积小于 5 MB | GitHub Actions CI 构建验证 |
+
+### 5.8 v0.2 实施拆解
+
+1. **步骤 1（纯 Rust 算子与单测）**。在 `crates/hopflow-core/src/dsp.rs`（或拆独立子模块 `loudness.rs`、`trimmer.rs`）实现 `LeadingSilenceTrimmer` 与 BS.1770-4 `LoudnessNormalizer`，补齐四采样率频响、跨块裁剪、静音门限冻结与峰值安全单测。
+2. **步骤 2（接入 `EgressPipeline` 与 `measure_p99`）**。在 `crates/hopflow-core/src/egress.rs` 扩展 `EgressConfig`、校验逻辑、状态重置与只读观测接口，并在 `measure_p99` 中新增 v0.2 全链路 P99 基准项。
+3. **步骤 3（PyO3 绑定、存根与测试）**。在 `crates/hopflow-py/src/lib.rs` 与 `python/hopflow/__init__.pyi` 暴露新关键字参数和只读属性，补全 Python 单元测试与边界 `ValueError` 测试。
+4. **步骤 4（示例、Colab L4 实测与发版）**。在 `examples/qwen3_tts_stream.py` 与 `benchmarks/bench_qwen3_e2e.ipynb` 增加开关与响度/TTFA 指标采集，实测达标后更新 `docs/benchmarks.md` 与双语 README，打 `v0.2.0` tag 发布。
+
+## 6. v0.3 规划（纯 Rust 内置超轻量神经 VAD）
+
+### 6.1 问题定位与边界
+
+- **解决什么问题**。v0.1 的规则 VAD 依赖自适应 SNR、能量门限与 `spp_bin` 共 6 个手调阈值，在键盘敲击、开关门、餐厅人声、背景音乐等非平稳噪声下容易误触发，或在低信噪比轻声尾音处提前切断。v0.3 的目标是提供一个零外部依赖、免调参的因果神经 VAD 选项。
+- **不解决什么问题**。v0.1 Colab L4 实测表明，8 dB 强噪下 `mono_wiener` 相对原始音频多出的约 0.7% 至 1.1% WER 主要来自传统维纳滤波对语音谐波的压制，而非规则 VAD 切分错误。v0.3 神经 VAD 聚焦于提升语音端点检测鲁棒性与压低非人声误报，不试图替代神经降噪器。
+- **核心约束**。继续坚持零 `onnxruntime`、零 C++ 推理框架、零系统动态库依赖，将权重与纯 Rust 推理代码直接内置进 `hopflow-core`，保持 `cp310-abi3` 预编译 wheel 体积小于 1 MB。
+
+### 6.2 模型架构与纯 Rust 推理设计
+
+- **可插拔打分抽象**。在 `crates/hopflow-core/src/vad.rs` 将逐帧语音打分器抽离为 `VadScorer` trait，保留现有 `VadSegmenter` 的预卷环形缓冲、hangover 迟滞、采样点时钟账本与 `max_segment_sec` 低能量回溯切分逻辑不变。
+- **极简因果网络**。复用工作区已有 `realfft` 对 10 ms（160 点 @ 16 kHz）帧提取 24 维 log-mel 或 bark 频带能量特征，接入 2 层因果 GRU（隐藏维 32 至 48）与单节点 Sigmoid 输出，总参数量控制在 3 万至 6 万。
+- **内置量化权重与零依赖前向**。权重以 `f16`（约 60 至 120 KB）或 `i8`（约 30 至 60 KB）静态字节表内置在 crate 内，前向计算用约 150 行 `#![forbid(unsafe_code)]` 纯 Rust 矩阵向量乘法实现，热路径零堆分配。
+- **特征逐帧对齐**。Python 训练侧与 Rust 推理侧共用同一份窗函数、FFT 长度、滤波器组与对数归一化规格，并编写跨语言回归测试保证逐帧特征误差小于 `1e-5`。
+
+### 6.3 Colab L4 知识蒸馏与数据方案
+
+- **蒸馏训练（预计 5 至 15 CU）**。在 Colab L4 上以 MIT 许可的 `Silero-VAD v5` 作为 Teacher，对大规模混合语料离线生成 10 ms 帧级软标签，训练极简因果学生网络，兼顾精度与合规性。
+- **训练与增强覆盖**。语音源覆盖中英文公开语料（例如 LibriSpeech 与 AISHELL），混入真实环境噪声（MUSAN、DNS 噪声）、纯 BGM 与歌唱负样本、键盘/拍手/咳嗽等瞬态负样本、房间冲激响应（RIR）混响，以及 `-40 dBFS` 至 `-3 dBFS` 宽动态范围增益扰动与 `-5 dB` 至 `+30 dB` 信噪比覆盖。
+- **独立评测集**。严格隔离说话人、噪声源与音乐曲目构建离线评测集，禁止用训练分布内合成白噪结果作为上线依据。
+
+### 6.4 预留 Python 接口形态
+
+```python
+ingress = IngressPipeline(
+	in_rate=48000,
+	out_rate=16000,
+	channels=1,
+	enhancer="off",
+	vad="neural",
+	vad_threshold=0.5,
+)
+```
+
+默认保留 `vad="heuristic"`（或待实测全面胜出后再评估默认切换），保证 v0.1 / v0.2 既有调用方无破坏性变更。
+
+### 6.5 v0.3 量化准入门槛
+
+| 验收维度 | 具体指标与阈值 | 验证方式与环境 |
+| --- | --- | --- |
+| 10 ms 帧推理耗时 | 纯 Rust 单核 10 ms 帧前向 P99 小于 0.05 ms（叠加至完整 Ingress P99 仍小于 0.5 ms） | 本地 CPU Rust `measure_p99` / Criterion |
+| Python 与 Rust 特征一致性 | 训练侧与 Rust 推理侧逐帧特征最大绝对误差小于 `1e-5`，前向概率最大绝对误差小于 `1e-4` | 跨语言确定性回归测试 |
+| 非平稳噪声与音乐误报 | 在独立外置评测集（音乐、键盘、多人嘈杂、低信噪比语音）上 ROC-AUC 显著高于 v0.1 规则 VAD，纯音乐与瞬态噪声误报率显著下降，整体指标接近 `Silero-VAD v5` 基线 | Colab L4 离线评测脚本 |
+| 端到端 ASR 静音防幻觉 | 60 秒纯静音、`-48 dBFS` 低噪及纯 BGM 片段在 `Whisper-v3-Turbo` 与 `Qwen3-ASR-0.6B` 上幻觉率保持 0.0%，带噪语音 WER 不劣于 v0.1 `hopflow(off)` | Colab L4 `benchmarks/bench_qwen3_e2e.ipynb` |
+| 包体与依赖约束 | 内置权重后三端 `cp310-abi3` wheel 体积小于 1 MB，零 `onnxruntime` 及外部系统库依赖 | GitHub Actions CI 构建验证 |
+
+## 7. 公共接口与架构规划（v0.1 基线）
+
+### 7.1 Python 接口契约
 
 ```python
 import numpy as np
@@ -142,7 +296,7 @@ for tts_chunk in tts_model.stream_generate_pcm(prompt):
 tail = egress.flush()
 ```
 
-### 5.2 Cargo 工作区结构
+### 7.2 Cargo 工作区结构
 
 ```text
 hopflow/
@@ -161,7 +315,7 @@ hopflow/
 		PRD.md
 ```
 
-## 6. 验收标准与量化指标
+## 8. v0.1 验收标准与量化指标（已达成）
 
 v0.1 发布前必须全部通过以下可复现测试，不接受主观定性验收。
 
@@ -176,7 +330,7 @@ v0.1 发布前必须全部通过以下可复现测试，不接受主观定性验
 | TTS 流式端到端保真 | 挂接 `Qwen3-TTS` 流式输出时，块边界一阶差分跳变能量相比直接拼接下降至少 50%，UTMOS 相比上游 `Qwen3-TTS-streaming` 降幅不超过 0.05 | Colab L4（约 4 至 6 CU） |
 | 安装与包体 | GitHub Actions 自动产出 `manylinux`、`macos-arm64`、`win-amd64` wheel，默认包体小于 5 MB，零外部系统库依赖 | GitHub Actions CI 构建验证 |
 
-## 7. 里程碑与 AIPro 资源排期
+## 9. v0.1 里程碑与 AIPro 资源排期（已完成）
 
 总周期 4 周，绝大部分编码、单测与 CI 消耗 Antigravity Pro 配额，Colab 算力集中在第 4 周端到端实测（总计约 8 至 15 CU，低于每月 200 CU 配额的 8%）。
 
@@ -185,7 +339,7 @@ v0.1 发布前必须全部通过以下可复现测试，不接受主观定性验
 3. **第 3 周（PyO3 绑定与高并发压测，0 CU）**。实现 `hopflow-py` 零拷贝释放 GIL 接口。完善 Python 类型存根（`.pyi`）。运行 16 至 64 路 `asyncio` 并发对比测试并输出数据报表。
 4. **第 4 周（Colab L4 端到端实测与 v0.1 发布，约 8 至 15 CU）**。完成 `examples/qwen3_tts_stream.py` 与 `benchmarks/bench_qwen3_e2e.ipynb`。在 Colab L4 上采集 `Qwen3-ASR`、`Whisper-v3-Turbo` 与 `Qwen3-TTS` 实测数据。补齐 README、开源许可声明与 `THIRD_PARTY_NOTICES.md`，打 `v0.1.0` tag。
 
-## 8. 风险、权衡与缓解策略
+## 10. 风险、权衡与缓解策略
 
 - **降噪在干净人声或 BGM 场景反伤 ASR 准确率**。提供显式场景预设，并在文档中标明 BGM 与歌唱音频必须切至 `enhancer="off"`，同时在 Colab 基准中公开开启与关闭降噪的双组 WER 对比数据。
 - **`mic-nr-core` 固定工作在 48 kHz（`HOP = 480`）**。在 `IngressPipeline` 内部按输入采样率自动编排重采样，并在 API 文档与输出元数据中显式暴露 10 ms OLA 算法延迟，不隐瞒延迟来源。
