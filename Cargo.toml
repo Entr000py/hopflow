@@ -20,6 +20,7 @@ keywords = ["audio", "speech", "dsp", "asr", "tts"]
 categories = ["multimedia::audio", "api-bindings"]
 
 [workspace.dependencies]
+criterion = { version = "0.5", default-features = false }
 hopflow-core = { path = "crates/hopflow-core" }
 hopflow-denoise = { path = "crates/hopflow-denoise" }
 numpy = "0.24"
