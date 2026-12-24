@@ -159,6 +159,10 @@ pub enum HopflowError {
     },
     /// VAD configuration parameter or frame metadata is invalid.
     InvalidVadConfig(&'static str),
+    /// Ingress pipeline configuration is invalid or incompatible with the chosen enhancer mode.
+    InvalidIngressConfig(&'static str),
+    /// Speech enhancer initialization or processing failed.
+    Denoise(hopflow_denoise::DenoiseError),
     /// Interleaved sample slice length is not a multiple of the channel count.
     UnalignedInterleavedLength {
         /// Actual slice length in scalar samples.
@@ -220,6 +224,10 @@ impl fmt::Display for HopflowError {
                 )
             }
             Self::InvalidVadConfig(msg) => write!(f, "invalid VAD configuration: {msg}"),
+            Self::InvalidIngressConfig(msg) => {
+                write!(f, "invalid ingress configuration: {msg}")
+            }
+            Self::Denoise(err) => write!(f, "speech enhancer error: {err}"),
             Self::UnalignedInterleavedLength { len, channels } => {
                 write!(
                     f,
@@ -264,6 +272,12 @@ impl fmt::Display for HopflowError {
 }
 
 impl std::error::Error for HopflowError {}
+
+impl From<hopflow_denoise::DenoiseError> for HopflowError {
+    fn from(err: hopflow_denoise::DenoiseError) -> Self {
+        Self::Denoise(err)
+    }
+}
 
 /// Converts signed 16-bit PCM samples into normalized `f32` samples (`[-1.0, 1.0)`),
 /// reusing the caller-owned buffer.

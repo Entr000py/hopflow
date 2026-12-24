@@ -13,6 +13,7 @@ pub mod clock;
 pub mod dsp;
 pub mod egress;
 pub mod framer;
+pub mod ingress;
 pub mod resampler;
 pub mod stitcher;
 pub mod types;
@@ -25,6 +26,8 @@ pub use dsp::{
 };
 pub use egress::{EgressConfig, EgressPipeline};
 pub use framer::FrameFramer;
+pub use hopflow_denoise::{DualMicConfig, EnhancerMode, MonoWienerConfig};
+pub use ingress::{IngressConfig, IngressPipeline};
 pub use resampler::StreamingResampler;
 pub use stitcher::{SlidingWindowConfig, SlidingWindowStitcher};
 pub use types::{i16_le_bytes_to_f32, i16_slice_to_f32, Channels, HopflowError, SampleRate};
