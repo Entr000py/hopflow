@@ -48,20 +48,32 @@ def write_wav_pcm16(path: Path, pcm: NDArray[np.float32], sample_rate: int) -> N
         wf.writeframes(pcm16.tobytes())
 
 
-def boundary_jump_energy(
-    audio: NDArray[np.float32], boundary_indices: list[int], radius: int = 16
-) -> float:
+def raw_boundary_jump_energy(audio: NDArray[np.float32], boundary_indices: list[int]) -> float:
     if audio.size < 2 or not boundary_indices:
         return 0.0
-    peaks: list[float] = []
-    for idx in boundary_indices:
-        lo = max(1, idx - radius)
-        hi = min(audio.size, idx + radius)
-        if hi <= lo:
+    jumps = [
+        float((audio[idx] - audio[idx - 1]) ** 2)
+        for idx in boundary_indices
+        if 1 <= idx < audio.size
+    ]
+    return float(np.mean(jumps)) if jumps else 0.0
+
+
+def crossfade_region_jump_energy(
+    audio: NDArray[np.float32], region_starts: list[int], crossfade_samples: int
+) -> float:
+    if audio.size < 2 or not region_starts:
+        return 0.0
+    span = max(crossfade_samples, 2)
+    energies: list[float] = []
+    for start in region_starts:
+        lo = max(0, start)
+        hi = min(audio.size, lo + span)
+        if hi - lo < 2:
             continue
-        diffs = np.diff(audio[lo - 1 : hi])
-        peaks.append(float(np.max(diffs * diffs)))
-    return float(np.mean(peaks)) if peaks else 0.0
+        diffs = np.diff(audio[lo:hi])
+        energies.append(float(np.mean(diffs * diffs)))
+    return float(np.mean(energies)) if energies else 0.0
 
 
 def mock_decoded_windows(
@@ -136,7 +148,8 @@ def stream_with_hopflow_egress(
             )
         if raw_cursor > 0:
             raw_boundaries.append(raw_cursor)
-            stitched_boundaries.append(max(1, raw_cursor - egress.crossfade_samples))
+            boundary_num = len(raw_boundaries)
+            stitched_boundaries.append(max(0, raw_cursor - boundary_num * egress.crossfade_samples))
         raw_parts.append(chunk_f32)
         raw_cursor += int(chunk_f32.size)
 
@@ -163,9 +176,9 @@ def stream_with_hopflow_egress(
     audio_sec = stitched_audio.size / sample_rate if sample_rate > 0 else 0.0
     rtf = (total_wall_ms / 1_000.0) / audio_sec if audio_sec > 0.0 else 0.0
 
-    cf_radius = max(16, (egress.crossfade_samples // 2 + 16) if egress is not None else 16)
-    raw_jump = boundary_jump_energy(raw_audio, raw_boundaries, radius=16)
-    hopflow_jump = boundary_jump_energy(stitched_audio, stitched_boundaries, radius=cf_radius)
+    cf_samples = egress.crossfade_samples if egress is not None else 0
+    raw_jump = raw_boundary_jump_energy(raw_audio, raw_boundaries)
+    hopflow_jump = crossfade_region_jump_energy(stitched_audio, stitched_boundaries, cf_samples)
     reduction_pct = ((raw_jump - hopflow_jump) / raw_jump * 100.0) if raw_jump > 0.0 else 0.0
 
     return StreamMetrics(
