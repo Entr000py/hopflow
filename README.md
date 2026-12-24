@@ -1,5 +1,7 @@
 # hopflow
 
+English | [简体中文](README.zh-CN.md)
+
 Zero-GIL Rust and PyO3 streaming audio engine for Python ASR and TTS services.
 
 `hopflow` moves streaming resampling, speech enhancement, adaptive VAD segmentation, sample-accurate timestamps, and overlap-add TTS stitching out of the Python GIL. Default `cp310-abi3` wheels require no external system libraries, no FFmpeg, and no neural inference runtime.
