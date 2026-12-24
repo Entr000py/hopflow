@@ -495,18 +495,19 @@ def test_multithreaded_concurrency_isolation_and_gil_release() -> None:
         started.set()
         while not stop_heartbeat.is_set():
             heartbeat_times.append(time.perf_counter())
-            time.sleep(0.001)
+            time.sleep(0.0)
 
+    audio_60s = np.tile(audio_10s, 6)
     thread = threading.Thread(target=heartbeat)
     thread.start()
     started.wait()
     pipe = IngressPipeline(enhancer="mono_wiener")
     t_start = time.perf_counter()
-    pipe.push(audio_10s)
+    pipe.push(audio_60s)
     t_end = time.perf_counter()
     stop_heartbeat.set()
     thread.join()
 
     inside_ticks = sum(1 for ts in heartbeat_times if t_start < ts < t_end)
     assert t_end > t_start
-    assert inside_ticks >= 3
+    assert inside_ticks >= 10
