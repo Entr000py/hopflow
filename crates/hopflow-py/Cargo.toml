@@ -21,4 +21,5 @@ doctest = false
 [dependencies]
 hopflow-core = { workspace = true }
 hopflow-denoise = { workspace = true }
+numpy = { workspace = true }
 pyo3 = { workspace = true, features = ["extension-module"] }

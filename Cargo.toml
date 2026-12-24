@@ -22,6 +22,7 @@ categories = ["multimedia::audio", "api-bindings"]
 [workspace.dependencies]
 hopflow-core = { path = "crates/hopflow-core" }
 hopflow-denoise = { path = "crates/hopflow-denoise" }
+numpy = "0.24"
 pyo3 = { version = "0.24", features = ["abi3-py310"] }
 ringbuf = "0.4"
 rubato = "0.16"
