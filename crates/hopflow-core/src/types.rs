@@ -150,6 +150,15 @@ pub enum HopflowError {
     UnsupportedChannels(usize),
     /// Requested frame size in per-channel samples is invalid (e.g., `0` or overflows).
     InvalidFrameSamples(usize),
+    /// Input frame length does not match the expected fixed hop size.
+    InvalidFrameLength {
+        /// Expected frame length in samples.
+        expected: usize,
+        /// Actual slice length in samples.
+        actual: usize,
+    },
+    /// VAD configuration parameter or frame metadata is invalid.
+    InvalidVadConfig(&'static str),
     /// Interleaved sample slice length is not a multiple of the channel count.
     UnalignedInterleavedLength {
         /// Actual slice length in scalar samples.
@@ -204,6 +213,13 @@ impl fmt::Display for HopflowError {
             Self::InvalidFrameSamples(samples) => {
                 write!(f, "invalid frame size {samples} samples per channel")
             }
+            Self::InvalidFrameLength { expected, actual } => {
+                write!(
+                    f,
+                    "invalid frame length {actual} (expected {expected} samples)"
+                )
+            }
+            Self::InvalidVadConfig(msg) => write!(f, "invalid VAD configuration: {msg}"),
             Self::UnalignedInterleavedLength { len, channels } => {
                 write!(
                     f,

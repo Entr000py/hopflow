@@ -16,6 +16,7 @@ pub mod framer;
 pub mod resampler;
 pub mod stitcher;
 pub mod types;
+pub mod vad;
 
 pub use clock::SampleClock;
 pub use dsp::{
@@ -27,6 +28,7 @@ pub use framer::FrameFramer;
 pub use resampler::StreamingResampler;
 pub use stitcher::{SlidingWindowConfig, SlidingWindowStitcher};
 pub use types::{i16_le_bytes_to_f32, i16_slice_to_f32, Channels, HopflowError, SampleRate};
+pub use vad::{IngressSegment, VadConfig, VadSegmenter};
 
 /// Crate version string from Cargo metadata.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
