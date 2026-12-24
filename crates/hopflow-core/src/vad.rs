@@ -52,7 +52,7 @@ impl Default for VadConfig {
         Self {
             sample_rate: SampleRate::Hz16000,
             pre_roll_ms: 250,
-            hangover_ms: 300,
+            hangover_ms: 500,
             min_speech_ms: 30,
             max_segment_sec: 28.0,
             split_search_sec: 2.0,
@@ -383,16 +383,25 @@ impl VadSegmenter {
     fn classify_frame(&self, frame_rms: f32, snr_db: f32, spp: Option<f32>) -> bool {
         match self.state {
             VadState::Silence { .. } => {
-                let energy_ok =
-                    frame_rms >= self.config.min_speech_rms && snr_db >= self.config.snr_onset_db;
-                let spp_ok = spp.is_none_or(|s| s >= self.config.spp_onset);
-                energy_ok && spp_ok
+                if frame_rms < self.config.min_speech_rms {
+                    return false;
+                }
+                match spp {
+                    Some(s) => {
+                        (snr_db >= self.config.snr_onset_db && s >= self.config.spp_sustain)
+                            || (snr_db >= self.config.snr_sustain_db && s >= self.config.spp_onset)
+                    }
+                    None => snr_db >= self.config.snr_onset_db,
+                }
             }
             VadState::Speech { .. } => {
-                let energy_ok = frame_rms >= self.config.min_speech_rms * 0.7
-                    && snr_db >= self.config.snr_sustain_db;
-                let spp_ok = spp.is_none_or(|s| s >= self.config.spp_sustain);
-                energy_ok && spp_ok
+                if frame_rms < self.config.min_speech_rms * 0.7 {
+                    return false;
+                }
+                match spp {
+                    Some(s) => snr_db >= self.config.snr_sustain_db || s >= self.config.spp_sustain,
+                    None => snr_db >= self.config.snr_sustain_db,
+                }
             }
         }
     }
@@ -566,11 +575,18 @@ fn compute_snr_db(frame_rms: f32, noise_rms: f32) -> f32 {
 }
 
 fn mean_score(frames: &[FrameMeta]) -> f32 {
-    if frames.is_empty() {
+    let mut sum = 0.0f32;
+    let mut count = 0usize;
+    for m in frames {
+        if m.is_speech {
+            sum += m.score;
+            count += 1;
+        }
+    }
+    if count == 0 {
         return 0.0;
     }
-    let sum: f32 = frames.iter().map(|m| m.score).sum();
-    (sum / frames.len() as f32).clamp(0.0, 1.0)
+    (sum / count as f32).clamp(0.0, 1.0)
 }
 
 fn sample_to_ms(sample: u64, sample_rate: SampleRate) -> f64 {

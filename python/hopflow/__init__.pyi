@@ -45,7 +45,7 @@ class IngressPipeline:
         pre_roll_ms: int = 250,
         max_segment_sec: float = 28.0,
         *,
-        hangover_ms: int = 300,
+        hangover_ms: int = 500,
         min_speech_ms: int = 30,
         split_search_sec: float = 2.0,
         min_speech_rms: float = 0.008,

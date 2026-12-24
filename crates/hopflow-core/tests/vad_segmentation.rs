@@ -228,8 +228,8 @@ fn calibrated_spp_and_energy_only_modes_segment_speech_cleanly() {
     assert!(energy_seg.is_final);
     assert_eq!(spp_seg.start_sample, 75 * frame_samples as u64);
     assert_eq!(energy_seg.start_sample, 75 * frame_samples as u64);
-    assert_eq!(spp_seg.end_sample, 250 * frame_samples as u64);
-    assert_eq!(energy_seg.end_sample, 250 * frame_samples as u64);
+    assert_eq!(spp_seg.end_sample, 270 * frame_samples as u64);
+    assert_eq!(energy_seg.end_sample, 270 * frame_samples as u64);
     assert!(spp_seg.speech_prob > 0.65);
     assert!(energy_seg.speech_prob > 0.65);
 }

@@ -276,8 +276,8 @@ fn mono_wiener_48khz_to_16khz_segments_speech_with_exact_timestamp_and_waveform_
         seg.start_ms
     );
     assert!(
-        (seg.end_ms - 2_500.0).abs() <= 30.0,
-        "end_ms={} expected ~2500.0",
+        (seg.end_ms - 2_700.0).abs() <= 30.0,
+        "end_ms={} expected ~2700.0",
         seg.end_ms
     );
     assert!(
@@ -339,8 +339,8 @@ fn mono_wiener_44100hz_to_16khz_auto_orchestration_and_alignment() {
         seg.start_ms
     );
     assert!(
-        (seg.end_ms - 2_500.0).abs() <= 30.0,
-        "end_ms={} expected ~2500.0",
+        (seg.end_ms - 2_700.0).abs() <= 30.0,
+        "end_ms={} expected ~2700.0",
         seg.end_ms
     );
     assert!(
@@ -431,8 +431,8 @@ fn dual_mic_modes_48khz_stereo_to_16khz_mono_delays_and_segmentation() {
             seg.start_ms
         );
         assert!(
-            (seg.end_ms - 2_700.0).abs() <= 30.0,
-            "dual_mic {name} end_ms={} expected ~2700.0",
+            (seg.end_ms - 2_900.0).abs() <= 30.0,
+            "dual_mic {name} end_ms={} expected ~2900.0",
             seg.end_ms
         );
 
@@ -494,7 +494,7 @@ fn off_mode_48khz_to_16khz_delay_and_segmentation() {
     assert!(seg.is_final);
     assert!(seg.speech_prob > 0.6);
     assert!((seg.start_ms - 750.0).abs() <= 20.0);
-    assert!((seg.end_ms - 2_500.0).abs() <= 30.0);
+    assert!((seg.end_ms - 2_700.0).abs() <= 30.0);
     assert!(peak_err_ms <= 1.0);
 }
 
@@ -612,4 +612,86 @@ fn flush_preserves_mid_speech_tail_is_idempotent_and_reset_is_deterministic() {
     run2.extend(pipeline.flush().unwrap());
 
     assert_eq!(run1_flush, run2);
+}
+
+#[test]
+fn mono_wiener_does_not_fragment_noisy_8db_sentence_on_short_inter_word_pauses() {
+    let sr = SampleRate::Hz48000.as_hz() as usize;
+    let mut rng = Xorshift64::new(0x08DB_1234_5678_9ABC);
+
+    let mut clean = vec![0.0f32; sr * 35 / 100];
+    let word_scales = [0.50f32, 1.0, 0.38, 1.05, 0.42, 0.85];
+    let word_len = sr * 35 / 100;
+    let pause_len = sr * 25 / 100;
+    for &scale in &word_scales {
+        let mut word = vec![0.0f32; word_len];
+        let mut lp = 0.0f32;
+        let mut hp_prev_x = 0.0f32;
+        let mut hp_prev_y = 0.0f32;
+        for (i, dst) in word.iter_mut().enumerate() {
+            let x = rng.next_unit_signed();
+            lp = 0.82 * lp + 0.18 * x;
+            let hp = 0.96 * (hp_prev_y + lp - hp_prev_x);
+            hp_prev_x = lp;
+            hp_prev_y = hp;
+            let win = 0.5 * (1.0 - (TAU * i as f32 / word_len as f32).cos());
+            *dst = hp * win * scale;
+        }
+        clean.extend_from_slice(&word);
+        clean.resize(clean.len() + pause_len, 0.0);
+    }
+
+    let clean_rms = (clean.iter().map(|&s| s * s).sum::<f32>() / clean.len() as f32).sqrt();
+    let target_speech_rms = 0.05f32;
+    for s in &mut clean {
+        *s *= target_speech_rms / clean_rms;
+    }
+
+    let target_noise_rms = target_speech_rms / 10.0f32.powf(8.0 / 20.0);
+    let raw_noise = rng.noise_samples(clean.len(), 1.0);
+    let mut colored = vec![0.0f32; clean.len()];
+    let mut prev = 0.0f32;
+    for (dst, &n) in colored.iter_mut().zip(raw_noise.iter()) {
+        prev = 0.65 * prev + 0.35 * n;
+        *dst = prev;
+    }
+    let colored_rms = (colored.iter().map(|&s| s * s).sum::<f32>() / colored.len() as f32).sqrt();
+    let pcm: Vec<f32> = clean
+        .iter()
+        .zip(colored.iter())
+        .map(|(&s, &n)| (s + n * (target_noise_rms / colored_rms)).clamp(-0.98, 0.98))
+        .collect();
+
+    let mut pipe_off = IngressPipeline::new(IngressConfig {
+        enhancer: EnhancerMode::Off,
+        ..IngressConfig::default()
+    })
+    .unwrap();
+    let mut pipe_wiener = IngressPipeline::new(IngressConfig::default()).unwrap();
+
+    let segs_off = feed_irregular_chunks(&mut pipe_off, &pcm, &[960]);
+    let segs_wiener = feed_irregular_chunks(&mut pipe_wiener, &pcm, &[960]);
+
+    let samples_off: usize = segs_off.iter().map(|s| s.pcm.len()).sum();
+    let samples_wiener: usize = segs_wiener.iter().map(|s| s.pcm.len()).sum();
+    let coverage_ratio = samples_wiener as f64 / samples_off.max(1) as f64;
+    println!(
+        "8dB noisy sentence: off={} segs ({} samples), mono_wiener={} segs ({} samples), ratio={:.3}",
+        segs_off.len(),
+        samples_off,
+        segs_wiener.len(),
+        samples_wiener,
+        coverage_ratio
+    );
+
+    assert_eq!(
+        segs_wiener.len(),
+        1,
+        "mono_wiener fragmented a single sentence with 250ms inter-word pauses into {} segments",
+        segs_wiener.len()
+    );
+    assert!(
+        coverage_ratio >= 0.90,
+        "mono_wiener dropped noisy 8dB speech: ratio={coverage_ratio:.3}"
+    );
 }
