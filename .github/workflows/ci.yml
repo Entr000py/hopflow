@@ -110,7 +110,7 @@ jobs:
           fi
           "$VENV_PY" -m pip install --upgrade pip pytest
           "$VENV_PY" -m pip install dist/*.whl
-          "$VENV_PY" -m pytest -v tests/test_smoke.py
+          "$VENV_PY" -m pytest -v
           "$VENV_PY" -c "import hopflow; print('hopflow', hopflow.__version__, hopflow.build_info())"
 
       - name: Upload wheel artifact

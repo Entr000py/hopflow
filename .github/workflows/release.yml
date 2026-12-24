@@ -1,0 +1,150 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-check:
+    name: Rust fmt, clippy & test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.85.0"
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run Rust tests
+        run: cargo test --workspace
+
+  wheels:
+    name: Build release wheel (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            manylinux: "2_28"
+          - name: macos-arm64
+            os: macos-15
+            target: aarch64-apple-darwin
+            manylinux: ""
+          - name: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            manylinux: ""
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install Rust toolchain (host builds)
+        if: matrix.manylinux == ''
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.85.0"
+          targets: ${{ matrix.target }}
+
+      - name: Build abi3 wheel with maturin
+        uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          args: --release --out dist
+          manylinux: ${{ matrix.manylinux }}
+          sccache: "false"
+
+      - name: Verify wheel metadata and size (< 5 MB)
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          wheels = sorted(Path("dist").glob("*.whl"))
+          assert len(wheels) == 1, f"Expected 1 wheel, found: {wheels}"
+          whl = wheels[0]
+          size_bytes = whl.stat().st_size
+          size_mb = size_bytes / (1024 * 1024)
+          print(f"Built wheel: {whl.name} ({size_mb:.2f} MB / {size_bytes} bytes)")
+          assert "cp310-abi3" in whl.name, f"Expected cp310-abi3 wheel, got {whl.name}"
+          assert size_bytes < 5 * 1024 * 1024, f"Wheel exceeds 5 MB limit: {size_mb:.2f} MB"
+          PY
+
+      - name: Install wheel and run Python test suite
+        shell: bash
+        run: |
+          python -m venv .smoke-venv
+          if [ -f .smoke-venv/Scripts/python.exe ]; then
+            VENV_PY=".smoke-venv/Scripts/python.exe"
+          else
+            VENV_PY=".smoke-venv/bin/python"
+          fi
+          "$VENV_PY" -m pip install --upgrade pip pytest
+          "$VENV_PY" -m pip install dist/*.whl
+          "$VENV_PY" -m pytest -v
+
+      - name: Upload wheel artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: wheel-${{ matrix.name }}
+          path: dist/*.whl
+
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [rust-check, wheels]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Download built wheels
+        uses: actions/download-artifact@v7
+        with:
+          pattern: wheel-*
+          path: dist
+          merge-multiple: true
+
+      - name: Verify all platform wheels present
+        run: |
+          ls -lh dist/
+          test "$(ls -1 dist/*.whl | wc -l)" -eq 3
+
+      - name: Create GitHub Release with wheels
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.whl \
+            --title "hopflow $GITHUB_REF_NAME" \
+            --generate-notes
