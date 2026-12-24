@@ -37,6 +37,27 @@ impl Default for LeadingSilenceConfig {
     }
 }
 
+impl LeadingSilenceConfig {
+    pub(crate) fn validate(&self) -> Result<(), HopflowError> {
+        if !self.threshold_db.is_finite() || !(-90.0..=0.0).contains(&self.threshold_db) {
+            return Err(HopflowError::InvalidTrimmerConfig(
+                "threshold_db must be finite and within [-90.0, 0.0]",
+            ));
+        }
+        if !self.max_trim_ms.is_finite() || !(0.0..=5000.0).contains(&self.max_trim_ms) {
+            return Err(HopflowError::InvalidTrimmerConfig(
+                "max_trim_ms must be finite and within [0.0, 5000.0]",
+            ));
+        }
+        if !self.keep_ms.is_finite() || !(0.0..=100.0).contains(&self.keep_ms) {
+            return Err(HopflowError::InvalidTrimmerConfig(
+                "keep_ms must be finite and within [0.0, 100.0]",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TrimmerState {
     Trimming,
@@ -68,21 +89,7 @@ pub struct LeadingSilenceTrimmer {
 impl LeadingSilenceTrimmer {
     /// Validates `config` and pre-allocates the pre-onset and energy rings.
     pub fn new(config: LeadingSilenceConfig) -> Result<Self, HopflowError> {
-        if !config.threshold_db.is_finite() || !(-90.0..=0.0).contains(&config.threshold_db) {
-            return Err(HopflowError::InvalidTrimmerConfig(
-                "threshold_db must be finite and within [-90.0, 0.0]",
-            ));
-        }
-        if !config.max_trim_ms.is_finite() || !(0.0..=5000.0).contains(&config.max_trim_ms) {
-            return Err(HopflowError::InvalidTrimmerConfig(
-                "max_trim_ms must be finite and within [0.0, 5000.0]",
-            ));
-        }
-        if !config.keep_ms.is_finite() || !(0.0..=100.0).contains(&config.keep_ms) {
-            return Err(HopflowError::InvalidTrimmerConfig(
-                "keep_ms must be finite and within [0.0, 100.0]",
-            ));
-        }
+        config.validate()?;
 
         let rate = f64::from(config.sample_rate.as_hz());
         let keep_samples = (f64::from(config.keep_ms) * rate / 1000.0).round() as usize;

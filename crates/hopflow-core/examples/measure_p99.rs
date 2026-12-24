@@ -224,6 +224,46 @@ fn run_egress_hann(chunks: &[Vec<f32>], timings_ns: &mut Vec<u64>) -> TrialStats
     summarize_trial(timings_ns, errors, 0, samples_emitted, checksum)
 }
 
+fn run_egress_v02_full(chunks: &[Vec<f32>], timings_ns: &mut Vec<u64>) -> TrialStats {
+    let cfg = EgressConfig {
+        sample_rate: SampleRate::Hz24000,
+        crossfade_ms: 10.0,
+        window: CrossfadeWindow::Hann,
+        soft_limit: true,
+        dc_block: true,
+        frame_ms: Some(20.0),
+        trim_leading_silence: true,
+        target_lufs: Some(-18.0),
+        ..EgressConfig::default()
+    };
+    let mut pipeline = EgressPipeline::new(cfg).expect("egress v02 init");
+    for i in 0..WARMUP_FRAMES {
+        let _ = pipeline.push(&chunks[i % chunks.len()]);
+    }
+
+    timings_ns.clear();
+    let errors = usize::from(pipeline.estimated_lufs().is_none());
+    let mut samples_emitted = 0usize;
+    let mut checksum = 0.0f64;
+
+    for i in 0..MEASURED_FRAMES {
+        let chunk = &chunks[(WARMUP_FRAMES + i) % chunks.len()];
+        let t0 = Instant::now();
+        let out = pipeline.push(black_box(chunk));
+        let elapsed_ns = t0.elapsed().as_nanos() as u64;
+        timings_ns.push(elapsed_ns);
+
+        samples_emitted += out.len();
+        if let Some(&first) = out.first() {
+            let last = out[out.len() - 1];
+            checksum += f64::from(first.abs() + last.abs());
+        }
+    }
+
+    checksum = black_box(checksum);
+    summarize_trial(timings_ns, errors, 0, samples_emitted, checksum)
+}
+
 fn run_voice_enhancer(frames: &[Vec<f32>], timings_ns: &mut Vec<u64>) -> TrialStats {
     let mut enhancer = VoiceEnhancer::default();
     let mut scratch = [0.0f32; FRAME_48K];
@@ -445,6 +485,7 @@ fn main() {
     let mut timings_ns = Vec::with_capacity(MEASURED_FRAMES);
     let mut ingress_trials = Vec::with_capacity(TRIALS);
     let mut egress_trials = Vec::with_capacity(TRIALS);
+    let mut egress_v02_trials = Vec::with_capacity(TRIALS);
     let mut enhancer_trials = Vec::with_capacity(TRIALS);
     let mut resampler_trials = Vec::with_capacity(TRIALS);
     let mut vad_trials = Vec::with_capacity(TRIALS);
@@ -452,6 +493,7 @@ fn main() {
     for _ in 0..TRIALS {
         ingress_trials.push(run_ingress_mono_wiener(&mono_48k, &mut timings_ns));
         egress_trials.push(run_egress_hann(&egress_24k, &mut timings_ns));
+        egress_v02_trials.push(run_egress_v02_full(&egress_24k, &mut timings_ns));
         enhancer_trials.push(run_voice_enhancer(&mono_48k, &mut timings_ns));
         resampler_trials.push(run_resampler(&mono_48k, &mut timings_ns));
         vad_trials.push(run_vad(&mono_16k, &mut timings_ns));
@@ -460,6 +502,7 @@ fn main() {
     let ingress_sum =
         aggregate_and_print("ingress_mono_wiener_48k_to_16k_10ms", 10.0, &ingress_trials);
     let egress_sum = aggregate_and_print("egress_hann_soft_limit_24k_20ms", 20.0, &egress_trials);
+    let egress_v02_sum = aggregate_and_print("egress_v02_full_24k_20ms", 20.0, &egress_v02_trials);
     let enhancer_sum = aggregate_and_print("stage_voice_enhancer_48k_10ms", 10.0, &enhancer_trials);
     let resampler_sum =
         aggregate_and_print("stage_resampler_48k_to_16k_10ms", 10.0, &resampler_trials);
@@ -512,6 +555,14 @@ fn main() {
             trial_idx + 1
         );
     }
+    for (trial_idx, t) in egress_v02_trials.iter().enumerate() {
+        assert_eq!(t.errors, 0, "egress v02 trial {} had errors", trial_idx + 1);
+        assert!(
+            t.samples_emitted > 0 && t.checksum > 0.0,
+            "egress v02 trial {} did not emit real work",
+            trial_idx + 1
+        );
+    }
     for (trial_idx, t) in enhancer_trials.iter().enumerate() {
         assert_eq!(t.errors, 0, "enhancer trial {} had errors", trial_idx + 1);
         assert!(
@@ -540,6 +591,7 @@ fn main() {
     let ingress_p99_ms = ingress_sum.median_p99_ns as f64 / 1_000_000.0;
     let ingress_rtf = ingress_p99_ms / 10.0;
     let egress_p99_ms = egress_sum.median_p99_ns as f64 / 1_000_000.0;
+    let egress_v02_p99_ms = egress_v02_sum.median_p99_ns as f64 / 1_000_000.0;
 
     println!("=== PRD Section 6 Gate Verification ===");
     println!(
@@ -558,6 +610,13 @@ fn main() {
         egress_sum.max_p99_ns as f64 / 1_000_000.0,
         EGRESS_P99_LIMIT_MS
     );
+    println!(
+        "  egress_v02 median P99 = {:.4} ms (range {:.4}..{:.4} ms) [gate: < {:.1} ms]",
+        egress_v02_p99_ms,
+        egress_v02_sum.min_p99_ns as f64 / 1_000_000.0,
+        egress_v02_sum.max_p99_ns as f64 / 1_000_000.0,
+        EGRESS_P99_LIMIT_MS
+    );
 
     assert!(
         ingress_p99_ms < INGRESS_P99_LIMIT_MS,
@@ -570,6 +629,10 @@ fn main() {
     assert!(
         egress_p99_ms < EGRESS_P99_LIMIT_MS,
         "egress median P99 {egress_p99_ms:.4} ms exceeded {EGRESS_P99_LIMIT_MS} ms gate"
+    );
+    assert!(
+        egress_v02_p99_ms < EGRESS_P99_LIMIT_MS,
+        "egress v02 median P99 {egress_v02_p99_ms:.4} ms exceeded {EGRESS_P99_LIMIT_MS} ms gate"
     );
     println!("  ALL PRD SECTION 6 GATES PASSED.");
 }

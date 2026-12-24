@@ -330,6 +330,33 @@ fn bench_egress(c: &mut Criterion) {
         });
     }
 
+    {
+        let cfg = EgressConfig {
+            sample_rate: SampleRate::Hz24000,
+            crossfade_ms: 10.0,
+            window: CrossfadeWindow::Hann,
+            soft_limit: true,
+            dc_block: true,
+            frame_ms: Some(20.0),
+            trim_leading_silence: true,
+            target_lufs: Some(-18.0),
+            ..EgressConfig::default()
+        };
+        let mut pipeline = EgressPipeline::new(cfg).expect("egress v02 init");
+        for i in 0..WARMUP_FRAMES {
+            let _ = pipeline.push(&chunks[i % chunks.len()]);
+        }
+        let mut idx = WARMUP_FRAMES % chunks.len();
+        group.bench_function("hann_v02_trim_lufs_24k_20ms", |b| {
+            b.iter(|| {
+                let chunk = &chunks[idx];
+                idx = (idx + 1) % chunks.len();
+                let out = pipeline.push(black_box(chunk));
+                black_box((out.len(), out.first().copied().unwrap_or(0.0)))
+            });
+        });
+    }
+
     group.finish();
 }
 

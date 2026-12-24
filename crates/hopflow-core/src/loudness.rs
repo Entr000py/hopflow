@@ -54,6 +54,69 @@ impl Default for LoudnessConfig {
     }
 }
 
+impl LoudnessConfig {
+    pub(crate) fn validate(&self) -> Result<(), HopflowError> {
+        Self::validate_fields(
+            Some(self.target_lufs),
+            self.gate_lufs,
+            self.max_gain_db,
+            self.min_gain_db,
+            self.attack_ms,
+            self.release_ms,
+        )
+    }
+
+    pub(crate) fn validate_fields(
+        target_lufs: Option<f32>,
+        gate_lufs: f32,
+        max_gain_db: f32,
+        min_gain_db: f32,
+        attack_ms: f32,
+        release_ms: f32,
+    ) -> Result<(), HopflowError> {
+        if let Some(target) = target_lufs {
+            if !target.is_finite() || !(-40.0..=-5.0).contains(&target) {
+                return Err(HopflowError::InvalidLoudnessConfig(
+                    "target_lufs must be finite and within [-40.0, -5.0]",
+                ));
+            }
+        }
+        if !gate_lufs.is_finite() || !(-80.0..=-10.0).contains(&gate_lufs) {
+            return Err(HopflowError::InvalidLoudnessConfig(
+                "gate_lufs must be finite and within [-80.0, -10.0]",
+            ));
+        }
+        if let Some(target) = target_lufs {
+            if gate_lufs >= target {
+                return Err(HopflowError::InvalidLoudnessConfig(
+                    "gate_lufs must be strictly less than target_lufs",
+                ));
+            }
+        }
+        if !max_gain_db.is_finite() || !(0.0..=24.0).contains(&max_gain_db) {
+            return Err(HopflowError::InvalidLoudnessConfig(
+                "max_gain_db must be finite and within [0.0, 24.0]",
+            ));
+        }
+        if !min_gain_db.is_finite() || !(-24.0..=0.0).contains(&min_gain_db) {
+            return Err(HopflowError::InvalidLoudnessConfig(
+                "min_gain_db must be finite and within [-24.0, 0.0]",
+            ));
+        }
+        if !attack_ms.is_finite() || !(1.0..=5000.0).contains(&attack_ms) {
+            return Err(HopflowError::InvalidLoudnessConfig(
+                "attack_ms must be finite and within [1.0, 5000.0]",
+            ));
+        }
+        if !release_ms.is_finite() || !(1.0..=5000.0).contains(&release_ms) {
+            return Err(HopflowError::InvalidLoudnessConfig(
+                "release_ms must be finite and within [1.0, 5000.0]",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct BiquadF64 {
     b0: f64,
@@ -160,41 +223,7 @@ pub struct LoudnessNormalizer {
 impl LoudnessNormalizer {
     /// Validates `config` and computes exact K-weighting and smoothing coefficients.
     pub fn new(config: LoudnessConfig) -> Result<Self, HopflowError> {
-        if !config.target_lufs.is_finite() || !(-40.0..=-5.0).contains(&config.target_lufs) {
-            return Err(HopflowError::InvalidLoudnessConfig(
-                "target_lufs must be finite and within [-40.0, -5.0]",
-            ));
-        }
-        if !config.gate_lufs.is_finite() || !(-80.0..=-10.0).contains(&config.gate_lufs) {
-            return Err(HopflowError::InvalidLoudnessConfig(
-                "gate_lufs must be finite and within [-80.0, -10.0]",
-            ));
-        }
-        if config.gate_lufs >= config.target_lufs {
-            return Err(HopflowError::InvalidLoudnessConfig(
-                "gate_lufs must be strictly less than target_lufs",
-            ));
-        }
-        if !config.max_gain_db.is_finite() || !(0.0..=24.0).contains(&config.max_gain_db) {
-            return Err(HopflowError::InvalidLoudnessConfig(
-                "max_gain_db must be finite and within [0.0, 24.0]",
-            ));
-        }
-        if !config.min_gain_db.is_finite() || !(-24.0..=0.0).contains(&config.min_gain_db) {
-            return Err(HopflowError::InvalidLoudnessConfig(
-                "min_gain_db must be finite and within [-24.0, 0.0]",
-            ));
-        }
-        if !config.attack_ms.is_finite() || !(1.0..=5000.0).contains(&config.attack_ms) {
-            return Err(HopflowError::InvalidLoudnessConfig(
-                "attack_ms must be finite and within [1.0, 5000.0]",
-            ));
-        }
-        if !config.release_ms.is_finite() || !(1.0..=5000.0).contains(&config.release_ms) {
-            return Err(HopflowError::InvalidLoudnessConfig(
-                "release_ms must be finite and within [1.0, 5000.0]",
-            ));
-        }
+        config.validate()?;
 
         let fs = f64::from(config.sample_rate.as_hz());
         let gate_alpha = (-1.0 / (SILENCE_GATE_DETECTOR_TAU_SEC * fs)).exp();
