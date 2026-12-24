@@ -33,6 +33,9 @@ class StreamMetrics:
     raw_jump_energy: float
     hopflow_jump_energy: float
     jump_reduction_pct: float
+    leading_trimmed_ms: float
+    current_gain_db: float
+    estimated_lufs: float | None
     raw_audio: NDArray[np.float32]
     stitched_audio: NDArray[np.float32]
 
@@ -83,8 +86,15 @@ def mock_decoded_windows(
     samples_per_frame: int = SAMPLES_PER_FRAME_12HZ,
     sample_rate: int = SAMPLE_RATE_24K,
     seed: int = 7,
+    leading_silence_ms: float = 0.0,
 ) -> Iterator[tuple[NDArray[np.float32], int, int]]:
     rng = np.random.default_rng(seed)
+    leading_silence_samples = (
+        int(round(leading_silence_ms * sample_rate / 1_000.0))
+        if leading_silence_ms > 0.0
+        else 0
+    )
+    noise_sigma = 10.0 ** (-60.0 / 20.0)
     emitted = 0
     chunk_idx = 0
     while emitted < total_frames:
@@ -94,7 +104,8 @@ def mock_decoded_windows(
         valid_frames = context_frames + new_frames
 
         n = valid_frames * samples_per_frame
-        t = (np.arange(n, dtype=np.float64) + (total_so_far - valid_frames) * samples_per_frame) / sample_rate
+        global_idx = np.arange(n, dtype=np.int64) + (total_so_far - valid_frames) * samples_per_frame
+        t = global_idx.astype(np.float64) / sample_rate
         phase_shift = chunk_idx * 1.45
         dc_bias = 0.035 if chunk_idx % 2 == 0 else -0.030
         wave_win = (
@@ -105,6 +116,14 @@ def mock_decoded_windows(
             + rng.normal(0.0, 0.008, size=n)
             + dc_bias
         )
+        if leading_silence_samples > 0:
+            silence_mask = global_idx < leading_silence_samples
+            if np.any(silence_mask):
+                wave_win = np.where(
+                    silence_mask,
+                    rng.normal(0.0, noise_sigma, size=n),
+                    wave_win,
+                )
         padded = np.zeros(decode_window_frames * samples_per_frame, dtype=np.float32)
         padded[:n] = np.clip(wave_win, -0.96, 0.96).astype(np.float32)
         yield padded, valid_frames, new_frames
@@ -120,6 +139,11 @@ def stream_with_hopflow_egress(
     soft_limit: bool,
     dc_block: bool,
     mode: str,
+    trim_leading_silence: bool = False,
+    leading_silence_threshold_db: float = -45.0,
+    max_leading_trim_ms: float = 300.0,
+    leading_trim_keep_ms: float = 10.0,
+    target_lufs: float | None = None,
 ) -> StreamMetrics:
     egress: EgressPipeline | None = None
     sample_rate = SAMPLE_RATE_24K
@@ -145,6 +169,11 @@ def stream_with_hopflow_egress(
                 soft_limit=soft_limit,
                 frame_ms=frame_ms,
                 dc_block=dc_block,
+                trim_leading_silence=trim_leading_silence,
+                leading_silence_threshold_db=leading_silence_threshold_db,
+                max_leading_trim_ms=max_leading_trim_ms,
+                leading_trim_keep_ms=leading_trim_keep_ms,
+                target_lufs=target_lufs,
             )
         if raw_cursor > 0:
             raw_boundaries.append(raw_cursor)
@@ -177,6 +206,11 @@ def stream_with_hopflow_egress(
     rtf = (total_wall_ms / 1_000.0) / audio_sec if audio_sec > 0.0 else 0.0
 
     cf_samples = egress.crossfade_samples if egress is not None else 0
+    trimmed_samples = egress.leading_trimmed_samples if egress is not None else 0
+    if trimmed_samples > 0:
+        stitched_boundaries = [
+            b - trimmed_samples for b in stitched_boundaries if b >= trimmed_samples
+        ]
     raw_jump = raw_boundary_jump_energy(raw_audio, raw_boundaries)
     hopflow_jump = crossfade_region_jump_energy(stitched_audio, stitched_boundaries, cf_samples)
     reduction_pct = ((raw_jump - hopflow_jump) / raw_jump * 100.0) if raw_jump > 0.0 else 0.0
@@ -193,6 +227,9 @@ def stream_with_hopflow_egress(
         raw_jump_energy=raw_jump,
         hopflow_jump_energy=hopflow_jump,
         jump_reduction_pct=reduction_pct,
+        leading_trimmed_ms=egress.leading_trimmed_ms if egress is not None else 0.0,
+        current_gain_db=egress.current_gain_db if egress is not None else 0.0,
+        estimated_lufs=egress.estimated_lufs if egress is not None else None,
         raw_audio=raw_audio,
         stitched_audio=stitched_audio,
     )
@@ -205,6 +242,12 @@ def run_mock_stream(
     window: WindowName,
     crossfade_ms: float,
     frame_ms: float | None,
+    leading_silence_ms: float = 0.0,
+    trim_leading_silence: bool = False,
+    leading_silence_threshold_db: float = -45.0,
+    max_leading_trim_ms: float = 300.0,
+    leading_trim_keep_ms: float = 10.0,
+    target_lufs: float | None = None,
 ) -> StreamMetrics:
     stitcher = SlidingWindowStitcher(
         emit_every_frames=emit_every_frames,
@@ -217,6 +260,7 @@ def run_mock_stream(
             total_frames=total_frames,
             emit_every_frames=emit_every_frames,
             decode_window_frames=decode_window_frames,
+            leading_silence_ms=leading_silence_ms,
         ):
             if valid_frames == decode_window_frames and new_frames == emit_every_frames:
                 chunk = stitcher.extract_step(padded_window)
@@ -232,6 +276,11 @@ def run_mock_stream(
         soft_limit=True,
         dc_block=True,
         mode="mock",
+        trim_leading_silence=trim_leading_silence,
+        leading_silence_threshold_db=leading_silence_threshold_db,
+        max_leading_trim_ms=max_leading_trim_ms,
+        leading_trim_keep_ms=leading_trim_keep_ms,
+        target_lufs=target_lufs,
     )
     assert stitcher.emitted_frames == total_frames
     return metrics
@@ -250,6 +299,11 @@ def run_qwen3_gpu_stream(
     frame_ms: float | None,
     use_compile: bool,
     warmup_runs: int,
+    trim_leading_silence: bool = False,
+    leading_silence_threshold_db: float = -45.0,
+    max_leading_trim_ms: float = 300.0,
+    leading_trim_keep_ms: float = 10.0,
+    target_lufs: float | None = None,
 ) -> StreamMetrics:
     import torch
     from qwen_tts import Qwen3TTSModel
@@ -304,6 +358,11 @@ def run_qwen3_gpu_stream(
         soft_limit=True,
         dc_block=True,
         mode="qwen3_gpu",
+        trim_leading_silence=trim_leading_silence,
+        leading_silence_threshold_db=leading_silence_threshold_db,
+        max_leading_trim_ms=max_leading_trim_ms,
+        leading_trim_keep_ms=leading_trim_keep_ms,
+        target_lufs=target_lufs,
     )
 
 
@@ -332,6 +391,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--emit-every-frames", type=int, default=4)
     parser.add_argument("--decode-window-frames", type=int, default=80)
     parser.add_argument("--mock-total-frames", type=int, default=27)
+    parser.add_argument("--mock-leading-silence-ms", type=float, default=0.0)
     parser.add_argument(
         "--window",
         choices=["hann", "sqrt_hann", "linear"],
@@ -339,6 +399,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--crossfade-ms", type=float, default=10.0)
     parser.add_argument("--frame-ms", type=float, default=20.0)
+    parser.add_argument("--trim-leading-silence", action="store_true")
+    parser.add_argument("--leading-silence-threshold-db", type=float, default=-45.0)
+    parser.add_argument("--max-leading-trim-ms", type=float, default=300.0)
+    parser.add_argument("--leading-trim-keep-ms", type=float, default=10.0)
+    parser.add_argument("--target-lufs", type=float, default=None)
     parser.add_argument("--no-compile", action="store_true")
     parser.add_argument("--warmup-runs", type=int, default=2)
     parser.add_argument("--output-dir", type=Path, default=None)
@@ -356,6 +421,12 @@ def main(argv: list[str] | None = None) -> int:
             window=args.window,
             crossfade_ms=args.crossfade_ms,
             frame_ms=args.frame_ms if args.frame_ms > 0.0 else None,
+            leading_silence_ms=args.mock_leading_silence_ms,
+            trim_leading_silence=args.trim_leading_silence,
+            leading_silence_threshold_db=args.leading_silence_threshold_db,
+            max_leading_trim_ms=args.max_leading_trim_ms,
+            leading_trim_keep_ms=args.leading_trim_keep_ms,
+            target_lufs=args.target_lufs,
         )
     else:
         if not args.ref_audio or not args.ref_text:
@@ -373,6 +444,11 @@ def main(argv: list[str] | None = None) -> int:
             frame_ms=args.frame_ms if args.frame_ms > 0.0 else None,
             use_compile=not args.no_compile,
             warmup_runs=args.warmup_runs,
+            trim_leading_silence=args.trim_leading_silence,
+            leading_silence_threshold_db=args.leading_silence_threshold_db,
+            max_leading_trim_ms=args.max_leading_trim_ms,
+            leading_trim_keep_ms=args.leading_trim_keep_ms,
+            target_lufs=args.target_lufs,
         )
 
     if args.output_dir is not None:
@@ -383,6 +459,9 @@ def main(argv: list[str] | None = None) -> int:
             metrics.sample_rate,
         )
 
+    est_lufs_str = (
+        f"{metrics.estimated_lufs:.2f} LUFS" if metrics.estimated_lufs is not None else "None"
+    )
     print(f"mode                 : {metrics.mode}")
     print(f"window               : {metrics.window} ({args.crossfade_ms:.1f} ms)")
     print(f"chunks               : {metrics.chunk_count}")
@@ -392,9 +471,19 @@ def main(argv: list[str] | None = None) -> int:
     print(f"raw_jump_energy      : {metrics.raw_jump_energy:.6f}")
     print(f"hopflow_jump_energy  : {metrics.hopflow_jump_energy:.6f}")
     print(f"jump_reduction_pct   : {metrics.jump_reduction_pct:.2f}% [gate: >= 50.0%]")
+    print(f"leading_trimmed_ms   : {metrics.leading_trimmed_ms:.2f} ms")
+    print(f"current_gain_db      : {metrics.current_gain_db:+.2f} dB")
+    print(f"estimated_lufs       : {est_lufs_str}")
 
-    if args.verify_gates and metrics.jump_reduction_pct < 50.0:
-        return 1
+    if args.verify_gates:
+        if metrics.jump_reduction_pct < 50.0:
+            return 1
+        if (
+            args.trim_leading_silence
+            and args.mock_leading_silence_ms >= 50.0
+            and metrics.leading_trimmed_ms < args.mock_leading_silence_ms - 25.0
+        ):
+            return 1
     return 0
 
 
