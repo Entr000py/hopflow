@@ -14,8 +14,10 @@ pub mod dsp;
 pub mod egress;
 pub mod framer;
 pub mod ingress;
+pub mod loudness;
 pub mod resampler;
 pub mod stitcher;
+pub mod trimmer;
 pub mod types;
 pub mod vad;
 
@@ -28,8 +30,10 @@ pub use egress::{EgressConfig, EgressPipeline};
 pub use framer::FrameFramer;
 pub use hopflow_denoise::{DualMicConfig, EnhancerMode, MonoWienerConfig};
 pub use ingress::{IngressConfig, IngressPipeline};
+pub use loudness::{measure_k_weighted_lufs, LoudnessConfig, LoudnessNormalizer};
 pub use resampler::StreamingResampler;
 pub use stitcher::{SlidingWindowConfig, SlidingWindowStitcher};
+pub use trimmer::{LeadingSilenceConfig, LeadingSilenceTrimmer};
 pub use types::{i16_le_bytes_to_f32, i16_slice_to_f32, Channels, HopflowError, SampleRate};
 pub use vad::{IngressSegment, VadConfig, VadSegmenter};
 

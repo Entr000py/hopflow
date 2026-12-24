@@ -161,6 +161,10 @@ pub enum HopflowError {
     InvalidVadConfig(&'static str),
     /// Ingress pipeline configuration is invalid or incompatible with the chosen enhancer mode.
     InvalidIngressConfig(&'static str),
+    /// Leading-silence trimmer configuration is invalid.
+    InvalidTrimmerConfig(&'static str),
+    /// Loudness normalizer configuration is invalid.
+    InvalidLoudnessConfig(&'static str),
     /// Speech enhancer initialization or processing failed.
     Denoise(hopflow_denoise::DenoiseError),
     /// Interleaved sample slice length is not a multiple of the channel count.
@@ -226,6 +230,12 @@ impl fmt::Display for HopflowError {
             Self::InvalidVadConfig(msg) => write!(f, "invalid VAD configuration: {msg}"),
             Self::InvalidIngressConfig(msg) => {
                 write!(f, "invalid ingress configuration: {msg}")
+            }
+            Self::InvalidTrimmerConfig(msg) => {
+                write!(f, "invalid leading-silence trimmer configuration: {msg}")
+            }
+            Self::InvalidLoudnessConfig(msg) => {
+                write!(f, "invalid loudness normalizer configuration: {msg}")
             }
             Self::Denoise(err) => write!(f, "speech enhancer error: {err}"),
             Self::UnalignedInterleavedLength { len, channels } => {
