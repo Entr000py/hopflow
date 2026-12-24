@@ -357,6 +357,18 @@ impl PyEgressPipeline {
                 match key.as_str() {
                     "soft_limit_threshold" => config.soft_limit_threshold = val.extract()?,
                     "jitter_capacity_ms" => config.jitter_capacity_ms = val.extract()?,
+                    "trim_leading_silence" => config.trim_leading_silence = val.extract()?,
+                    "leading_silence_threshold_db" => {
+                        config.leading_silence_threshold_db = val.extract()?
+                    }
+                    "max_leading_trim_ms" => config.max_leading_trim_ms = val.extract()?,
+                    "leading_trim_keep_ms" => config.leading_trim_keep_ms = val.extract()?,
+                    "target_lufs" => config.target_lufs = val.extract()?,
+                    "loudness_gate_lufs" => config.loudness_gate_lufs = val.extract()?,
+                    "loudness_max_gain_db" => config.loudness_max_gain_db = val.extract()?,
+                    "loudness_min_gain_db" => config.loudness_min_gain_db = val.extract()?,
+                    "loudness_attack_ms" => config.loudness_attack_ms = val.extract()?,
+                    "loudness_release_ms" => config.loudness_release_ms = val.extract()?,
                     _ => {
                         return Err(PyValueError::new_err(format!(
                             "unknown keyword argument '{key}'"
@@ -455,6 +467,50 @@ impl PyEgressPipeline {
                 .unwrap_or_else(PoisonError::into_inner)
                 .inner
                 .buffered_samples()
+        })
+    }
+
+    #[getter]
+    fn leading_trimmed_samples(&self, py: Python<'_>) -> usize {
+        py.allow_threads(|| {
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .inner
+                .leading_trimmed_samples()
+        })
+    }
+
+    #[getter]
+    fn leading_trimmed_ms(&self, py: Python<'_>) -> f64 {
+        py.allow_threads(|| {
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .inner
+                .leading_trimmed_ms()
+        })
+    }
+
+    #[getter]
+    fn current_gain_db(&self, py: Python<'_>) -> f32 {
+        py.allow_threads(|| {
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .inner
+                .current_gain_db()
+        })
+    }
+
+    #[getter]
+    fn estimated_lufs(&self, py: Python<'_>) -> Option<f32> {
+        py.allow_threads(|| {
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .inner
+                .estimated_lufs()
         })
     }
 }

@@ -311,6 +311,143 @@ def test_egress_boundary_jump_reduction_ttfa_framing_eos_and_reset() -> None:
     np.testing.assert_array_equal(run1, run2)
 
 
+def test_egress_v02_leading_silence_trim_and_loudness_normalization() -> None:
+    sr = 24_000
+    rng = np.random.default_rng(123)
+    rms_minus_60_dbfs = 10.0 ** (-60.0 / 20.0)
+
+    def make_speech_24k(duration_sec: float, scale: float) -> np.ndarray:
+        n = int(round(duration_sec * sr))
+        t = np.arange(n, dtype=np.float64) / sr
+        wave = (
+            0.55 * np.sin(2.0 * np.pi * 220.0 * t)
+            + 0.30 * np.sin(2.0 * np.pi * 660.0 * t)
+            + 0.15 * np.sin(2.0 * np.pi * 1500.0 * t)
+        )
+        return (wave * scale).astype(np.float32)
+
+    def rms_dbfs(samples: np.ndarray) -> float:
+        rms = float(np.sqrt(np.mean(samples.astype(np.float64) ** 2)))
+        return 20.0 * float(np.log10(max(rms, 1e-12)))
+
+    leading_120ms = rng.normal(0.0, rms_minus_60_dbfs, size=2_880).astype(np.float32)
+    quiet_speech = make_speech_24k(1.5, scale=0.09)
+    loud_speech = make_speech_24k(1.5, scale=0.90)
+    quiet_utt = np.concatenate([leading_120ms, quiet_speech])
+    loud_utt = np.concatenate([leading_120ms[:1_920], loud_speech])
+
+    default_pipe = EgressPipeline(sample_rate=sr)
+    explicit_disabled = EgressPipeline(
+        sample_rate=sr,
+        trim_leading_silence=False,
+        target_lufs=None,
+    )
+    assert default_pipe.leading_trimmed_samples == 0
+    assert default_pipe.leading_trimmed_ms == 0.0
+    assert default_pipe.current_gain_db == 0.0
+    assert default_pipe.estimated_lufs is None
+
+    def drain(pipe: EgressPipeline, stream: np.ndarray, step: int = 960) -> np.ndarray:
+        parts = [pipe.push(stream[i : i + step]) for i in range(0, stream.size, step)]
+        parts.append(pipe.flush())
+        return np.concatenate(parts)
+
+    out_default = drain(default_pipe, quiet_utt)
+    out_disabled = drain(explicit_disabled, quiet_utt)
+    np.testing.assert_array_equal(out_default, out_disabled)
+    assert default_pipe.leading_trimmed_samples == 0
+    assert default_pipe.leading_trimmed_ms == 0.0
+    assert default_pipe.current_gain_db == 0.0
+    assert default_pipe.estimated_lufs is None
+
+    v02 = EgressPipeline(
+        sample_rate=sr,
+        crossfade_ms=10.0,
+        window="hann",
+        soft_limit=True,
+        soft_limit_threshold=0.95,
+        frame_ms=20.0,
+        dc_block=True,
+        trim_leading_silence=True,
+        leading_silence_threshold_db=-45.0,
+        max_leading_trim_ms=300.0,
+        leading_trim_keep_ms=10.0,
+        target_lufs=-18.0,
+        loudness_gate_lufs=-50.0,
+        loudness_max_gain_db=12.0,
+        loudness_min_gain_db=-12.0,
+        loudness_attack_ms=20.0,
+        loudness_release_ms=200.0,
+    )
+
+    silence_only = rng.normal(0.0, rms_minus_60_dbfs, size=2_400).astype(np.float32)
+    silence_out = drain(v02, silence_only, step=480)
+    assert silence_out.size == 0
+    assert v02.leading_trimmed_samples == silence_only.size
+    assert v02.leading_trimmed_ms == pytest.approx(100.0, abs=1e-6)
+    assert v02.current_gain_db == 0.0
+    assert v02.estimated_lufs is None
+
+    out_quiet = drain(v02, quiet_utt, step=960)
+    assert v02.leading_trimmed_samples > 0
+    assert v02.leading_trimmed_ms >= 105.0
+    assert abs(float(out_quiet[0])) < 0.01
+    assert isinstance(v02.estimated_lufs, float)
+    assert v02.current_gain_db > 5.0
+    assert float(np.max(np.abs(out_quiet))) <= 0.95 + 1e-6
+
+    out_loud = drain(v02, loud_utt, step=960)
+    assert v02.leading_trimmed_ms == pytest.approx(70.0, abs=5.0)
+    assert abs(float(out_loud[0])) < 0.01
+    assert isinstance(v02.estimated_lufs, float)
+    assert v02.current_gain_db < -5.0
+    assert float(np.max(np.abs(out_loud))) <= 0.95 + 1e-6
+
+    raw_spread_db = abs(rms_dbfs(loud_speech) - rms_dbfs(quiet_speech))
+    steady_quiet = out_quiet[out_quiet.size // 2 :]
+    steady_loud = out_loud[out_loud.size // 2 :]
+    norm_spread_db = abs(rms_dbfs(steady_loud) - rms_dbfs(steady_quiet))
+    assert raw_spread_db > 18.0
+    assert norm_spread_db <= 2.0
+
+    v02.reset()
+    assert v02.leading_trimmed_samples == 0
+    assert v02.leading_trimmed_ms == 0.0
+    assert v02.current_gain_db == 0.0
+    assert v02.estimated_lufs is None
+
+    replay_quiet = drain(v02, quiet_utt, step=960)
+    np.testing.assert_array_equal(out_quiet, replay_quiet)
+
+    sample_i16 = np.clip(np.round(quiet_utt * 32_768.0), -32_768, 32_767).astype(np.int16)
+    sample_f32 = sample_i16.astype(np.float32) / np.float32(32_768.0)
+    sample_bytes = sample_i16.astype("<i2").tobytes()
+
+    def run_v02_chunks(chunks: list[np.ndarray | bytes]) -> np.ndarray:
+        pipe = EgressPipeline(
+            sample_rate=sr,
+            trim_leading_silence=True,
+            target_lufs=-18.0,
+        )
+        parts = [pipe.push(chunk) for chunk in chunks]
+        parts.append(pipe.flush())
+        return np.concatenate(parts)
+
+    step = 960
+    parity_f32 = run_v02_chunks(
+        [sample_f32[i : i + step] for i in range(0, sample_f32.size, step)]
+    )
+    parity_i16 = run_v02_chunks(
+        [sample_i16[i : i + step] for i in range(0, sample_i16.size, step)]
+    )
+    parity_bytes = run_v02_chunks(
+        [sample_bytes[i * 2 : (i + step) * 2] for i in range(0, sample_i16.size, step)]
+    )
+    assert parity_f32.size > 0
+    np.testing.assert_array_equal(parity_f32, parity_i16)
+    np.testing.assert_array_equal(parity_f32, parity_bytes)
+
+
 def test_sliding_window_stitcher_regular_padded_eos_and_parity() -> None:
     samples_per_frame = 64
     total_frames = 19
@@ -404,6 +541,43 @@ def test_boundary_value_errors() -> None:
         EgressPipeline(frame_ms=20.0, jitter_capacity_ms=5.0)
     with pytest.raises(ValueError):
         EgressPipeline(unknown_kwarg=True)
+
+    invalid_v02_egress_kwargs: list[dict[str, object]] = [
+        {"leading_silence_threshold_db": -95.0},
+        {"leading_silence_threshold_db": 1.0},
+        {"leading_silence_threshold_db": float("nan")},
+        {"leading_silence_threshold_db": float("inf")},
+        {"max_leading_trim_ms": -1.0},
+        {"max_leading_trim_ms": 5001.0},
+        {"max_leading_trim_ms": float("nan")},
+        {"leading_trim_keep_ms": -1.0},
+        {"leading_trim_keep_ms": 101.0},
+        {"leading_trim_keep_ms": float("inf")},
+        {"target_lufs": -41.0},
+        {"target_lufs": -4.0},
+        {"target_lufs": float("nan")},
+        {"target_lufs": float("-inf")},
+        {"loudness_gate_lufs": -85.0},
+        {"loudness_gate_lufs": -9.0},
+        {"loudness_gate_lufs": float("nan")},
+        {"target_lufs": -18.0, "loudness_gate_lufs": -18.0},
+        {"target_lufs": -18.0, "loudness_gate_lufs": -15.0},
+        {"loudness_max_gain_db": -0.5},
+        {"loudness_max_gain_db": 25.0},
+        {"loudness_max_gain_db": float("nan")},
+        {"loudness_min_gain_db": -25.0},
+        {"loudness_min_gain_db": 0.5},
+        {"loudness_min_gain_db": float("inf")},
+        {"loudness_attack_ms": 0.5},
+        {"loudness_attack_ms": 5001.0},
+        {"loudness_attack_ms": float("nan")},
+        {"loudness_release_ms": 0.5},
+        {"loudness_release_ms": 5001.0},
+        {"loudness_release_ms": float("inf")},
+    ]
+    for bad_kwargs in invalid_v02_egress_kwargs:
+        with pytest.raises(ValueError):
+            EgressPipeline(**bad_kwargs)
 
     with pytest.raises(ValueError):
         SlidingWindowStitcher(0, 8, 240)

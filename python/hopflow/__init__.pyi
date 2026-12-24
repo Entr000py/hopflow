@@ -86,6 +86,16 @@ class EgressPipeline:
         *,
         soft_limit_threshold: float = 0.95,
         jitter_capacity_ms: float = 1000.0,
+        trim_leading_silence: bool = False,
+        leading_silence_threshold_db: float = -45.0,
+        max_leading_trim_ms: float = 300.0,
+        leading_trim_keep_ms: float = 10.0,
+        target_lufs: float | None = None,
+        loudness_gate_lufs: float = -50.0,
+        loudness_max_gain_db: float = 12.0,
+        loudness_min_gain_db: float = -12.0,
+        loudness_attack_ms: float = 20.0,
+        loudness_release_ms: float = 200.0,
     ) -> None: ...
     def push(self, pcm: PcmInput, is_eos: bool = False) -> NDArray[np.float32]: ...
     def flush(self) -> NDArray[np.float32]: ...
@@ -98,6 +108,14 @@ class EgressPipeline:
     def frame_samples(self) -> int | None: ...
     @property
     def buffered_samples(self) -> int: ...
+    @property
+    def leading_trimmed_samples(self) -> int: ...
+    @property
+    def leading_trimmed_ms(self) -> float: ...
+    @property
+    def current_gain_db(self) -> float: ...
+    @property
+    def estimated_lufs(self) -> float | None: ...
 
 class SlidingWindowStitcher:
     def __init__(
