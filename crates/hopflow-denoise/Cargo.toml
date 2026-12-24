@@ -13,3 +13,4 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+realfft.workspace = true

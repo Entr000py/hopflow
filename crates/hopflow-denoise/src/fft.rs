@@ -1,61 +1,95 @@
-//! Pure-Rust radix-2 real FFT supporting sizes up to [`MAX_FFT`].
+//! Real FFT backed by `realfft` supporting power-of-two lengths up to [`MAX_FFT`].
 //!
 //! Forward transform maps `time[0..n]` to `re[0..=n/2]` and `im[0..=n/2]` (DC through Nyquist).
 //! Inverse transform reconstructs conjugate-symmetric bins into `time[0..n]` scaled by `1 / n`.
 
-use std::f32::consts::PI;
+use std::sync::{Arc, OnceLock};
+
+use realfft::num_complex::Complex32;
+use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 
 /// Maximum supported FFT length (samples).
 pub const MAX_FFT: usize = 1024;
+const MAX_BINS: usize = MAX_FFT / 2 + 1;
 
-fn bit_reverse_permute(re: &mut [f32], im: &mut [f32], n: usize) {
-    let mut j = 0usize;
-    for i in 1..n {
-        let mut bit = n >> 1;
-        while j & bit != 0 {
-            j ^= bit;
-            bit >>= 1;
+struct FftPlans {
+    r2c: Arc<dyn RealToComplex<f32>>,
+    c2r: Arc<dyn ComplexToReal<f32>>,
+}
+
+fn plans_1024() -> &'static FftPlans {
+    static PLANS: OnceLock<FftPlans> = OnceLock::new();
+    PLANS.get_or_init(|| {
+        let mut planner = RealFftPlanner::<f32>::new();
+        FftPlans {
+            r2c: planner.plan_fft_forward(MAX_FFT),
+            c2r: planner.plan_fft_inverse(MAX_FFT),
         }
-        j ^= bit;
-        if i < j {
-            re.swap(i, j);
-            im.swap(i, j);
-        }
+    })
+}
+
+fn run_forward(
+    r2c: &dyn RealToComplex<f32>,
+    time: &[f32],
+    re: &mut [f32],
+    im: &mut [f32],
+    n: usize,
+) {
+    let bins = n / 2;
+    let mut in_buf = [0.0f32; MAX_FFT];
+    let mut spectrum = [Complex32::new(0.0, 0.0); MAX_BINS];
+    let mut scratch = [Complex32::new(0.0, 0.0); MAX_FFT];
+    in_buf[..n].copy_from_slice(&time[..n]);
+
+    let scratch_len = r2c.get_scratch_len();
+    assert!(
+        scratch_len <= scratch.len(),
+        "realfft forward scratch {scratch_len} exceeded MAX_FFT"
+    );
+    r2c.process_with_scratch(
+        &mut in_buf[..n],
+        &mut spectrum[..=bins],
+        &mut scratch[..scratch_len],
+    )
+    .expect("realfft forward failed for validated slice lengths");
+
+    for k in 0..=bins {
+        re[k] = spectrum[k].re;
+        im[k] = spectrum[k].im;
     }
 }
 
-fn complex_fft(re: &mut [f32], im: &mut [f32], n: usize, inverse: bool) {
-    bit_reverse_permute(re, im, n);
-    let mut len = 2usize;
-    while len <= n {
-        let ang = if inverse { 2.0 } else { -2.0 } * PI / len as f32;
-        let wlen_re = ang.cos();
-        let wlen_im = ang.sin();
-        let mut i = 0usize;
-        while i < n {
-            let mut wr = 1.0f32;
-            let mut wi = 0.0f32;
-            let half = len >> 1;
-            for j in 0..half {
-                let u = i + j;
-                let v = u + half;
-                let tr = wr * re[v] - wi * im[v];
-                let ti = wr * im[v] + wi * re[v];
-                re[v] = re[u] - tr;
-                im[v] = im[u] - ti;
-                re[u] += tr;
-                im[u] += ti;
-                let next_wr = wr * wlen_re - wi * wlen_im;
-                wi = wr * wlen_im + wi * wlen_re;
-                wr = next_wr;
-            }
-            i += len;
-        }
-        len <<= 1;
+fn run_inverse(c2r: &dyn ComplexToReal<f32>, re: &[f32], im: &[f32], time: &mut [f32], n: usize) {
+    let bins = n / 2;
+    let mut spectrum = [Complex32::new(0.0, 0.0); MAX_BINS];
+    let mut out_buf = [0.0f32; MAX_FFT];
+    let mut scratch = [Complex32::new(0.0, 0.0); MAX_FFT];
+
+    spectrum[0] = Complex32::new(re[0], 0.0);
+    for k in 1..bins {
+        spectrum[k] = Complex32::new(re[k], im[k]);
+    }
+    spectrum[bins] = Complex32::new(re[bins], 0.0);
+
+    let scratch_len = c2r.get_scratch_len();
+    assert!(
+        scratch_len <= scratch.len(),
+        "realfft inverse scratch {scratch_len} exceeded MAX_FFT"
+    );
+    c2r.process_with_scratch(
+        &mut spectrum[..=bins],
+        &mut out_buf[..n],
+        &mut scratch[..scratch_len],
+    )
+    .expect("realfft inverse failed for validated slice lengths");
+
+    let scale = 1.0 / n as f32;
+    for (dst, &src) in time[..n].iter_mut().zip(&out_buf[..n]) {
+        *dst = src * scale;
     }
 }
 
-/// Computes an in-stack radix-2 forward real FFT of length `n`.
+/// Computes a forward real FFT of length `n` with stack buffers and a cached plan for [`MAX_FFT`].
 ///
 /// `re` and `im` must have length at least `n / 2 + 1`.
 pub fn real_fft_forward(time: &[f32], re: &mut [f32], im: &mut [f32], n: usize) {
@@ -66,16 +100,21 @@ pub fn real_fft_forward(time: &[f32], re: &mut [f32], im: &mut [f32], n: usize) 
     if time.len() < n || re.len() < bins + 1 || im.len() < bins + 1 {
         return;
     }
-
-    let mut cre = [0.0f32; MAX_FFT];
-    let mut cim = [0.0f32; MAX_FFT];
-    cre[..n].copy_from_slice(&time[..n]);
-    complex_fft(&mut cre[..n], &mut cim[..n], n, false);
-    re[..=bins].copy_from_slice(&cre[..=bins]);
-    im[..=bins].copy_from_slice(&cim[..=bins]);
+    if n == 1 {
+        re[0] = time[0];
+        im[0] = 0.0;
+        return;
+    }
+    if n == MAX_FFT {
+        run_forward(plans_1024().r2c.as_ref(), time, re, im, n);
+        return;
+    }
+    let mut planner = RealFftPlanner::<f32>::new();
+    let r2c = planner.plan_fft_forward(n);
+    run_forward(r2c.as_ref(), time, re, im, n);
 }
 
-/// Computes an in-stack radix-2 inverse real FFT of length `n`, scaled by `1 / n`.
+/// Computes an inverse real FFT of length `n`, scaled by `1 / n`, with stack buffers and a cached plan for [`MAX_FFT`].
 ///
 /// `re` and `im` must have length at least `n / 2 + 1`.
 pub fn real_fft_inverse(re: &[f32], im: &[f32], time: &mut [f32], n: usize) {
@@ -86,28 +125,23 @@ pub fn real_fft_inverse(re: &[f32], im: &[f32], time: &mut [f32], n: usize) {
     if time.len() < n || re.len() < bins + 1 || im.len() < bins + 1 {
         return;
     }
-
-    let mut cre = [0.0f32; MAX_FFT];
-    let mut cim = [0.0f32; MAX_FFT];
-    cre[0] = re[0];
-    cim[0] = 0.0;
-    cre[bins] = re[bins];
-    cim[bins] = 0.0;
-    for k in 1..bins {
-        cre[k] = re[k];
-        cim[k] = im[k];
-        cre[n - k] = re[k];
-        cim[n - k] = -im[k];
+    if n == 1 {
+        time[0] = re[0];
+        return;
     }
-    complex_fft(&mut cre[..n], &mut cim[..n], n, true);
-    let scale = 1.0 / n as f32;
-    for (dst, &src) in time[..n].iter_mut().zip(&cre[..n]) {
-        *dst = src * scale;
+    if n == MAX_FFT {
+        run_inverse(plans_1024().c2r.as_ref(), re, im, time, n);
+        return;
     }
+    let mut planner = RealFftPlanner::<f32>::new();
+    let c2r = planner.plan_fft_inverse(n);
+    run_inverse(c2r.as_ref(), re, im, time, n);
 }
 
 #[cfg(test)]
 mod tests {
+    use std::f32::consts::PI;
+
     use super::*;
 
     #[test]

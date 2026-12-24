@@ -181,6 +181,9 @@ dependencies = [
 [[package]]
 name = "hopflow-denoise"
 version = "0.1.0"
+dependencies = [
+ "realfft",
+]
 
 [[package]]
 name = "hopflow-py"
