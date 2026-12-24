@@ -7,13 +7,9 @@
 
 [English](README.md) | 简体中文
 
-给 Python 实时语音服务用的零 GIL 流式音频前后处理引擎，纯 Rust 实现。
+面向 Python 实时 ASR / TTS 服务的流式音频前后处理库，核心 DSP 以纯 Rust 实现，通过 PyO3 暴露给 Python。
 
-## 解决什么问题
-
-用 Python 给 Whisper、Qwen3-ASR 或 Qwen3-TTS 写在线服务时，GPU 往往还没打满，外围音频胶水先出问题。几十路 WebSocket 并发下 `torchaudio` 和 `scipy` 抢 GIL 拖慢事件循环，静音段送进 Whisper 反复吐 `"Thank you"`，长流切块时间戳越飘越远，流式 TTS 分块边界带咔哒爆音。
-
-`hopflow` 把这些对延迟敏感的 PCM 处理全搬进 Rust（`py.allow_threads` 释放 GIL），打成约 500 KB 的 `cp310-abi3` wheel，零外部系统库依赖，直接嵌进现有 PyTorch 或 vLLM 推理服务里，不碰你的模型代码。
+重采样、降噪、延迟对齐 VAD 分段与 TTS 交叉淡入均在释放 GIL（`py.allow_threads`）的情况下运行，适合 `asyncio` 多路并发。打包为约 500 KB 的 `cp310-abi3` wheel，无 FFmpeg 或 SoX 等外部系统库依赖。
 
 ```text
 上行 Ingress: PCM (f32/i16/bytes) -> [48k 降噪 / 双麦波束] -> 重采样 -> 延迟对齐 VAD -> IngressSegment

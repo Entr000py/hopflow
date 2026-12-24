@@ -7,13 +7,9 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Fast, zero-GIL streaming audio plumbing for Python ASR and TTS servers, written in Rust.
+Streaming audio pre- and post-processing library for Python ASR and TTS services, implemented in pure Rust with PyO3 bindings.
 
-## Why
-
-When you serve Whisper, Qwen3-ASR, or Qwen3-TTS behind FastAPI or `asyncio` WebSockets, the GPU is rarely what breaks first. `torchaudio` and `scipy` fight over the Python GIL across concurrent streams, silence windows make Whisper hallucinate `"Thank you"`, timestamps drift over long sessions, and raw streaming TTS chunks click at chunk boundaries.
-
-`hopflow` puts that PCM plumbing in pure Rust (`py.allow_threads`), ships as a ~500 KB `cp310-abi3` wheel with zero native system dependencies, and leaves your PyTorch or vLLM code alone.
+Resampling, denoising, delay-aligned VAD segmentation, and TTS chunk crossfading all run with the Python GIL released (`py.allow_threads`) for concurrent `asyncio` workloads. It ships as a ~500 KB `cp310-abi3` wheel with no FFmpeg, SoX, or other native system dependencies.
 
 ```text
 Ingress: PCM (f32/i16/bytes) -> [48k denoise / dual-mic] -> resample -> delay-aligned VAD -> IngressSegment
