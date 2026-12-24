@@ -10,11 +10,21 @@
 #![forbid(unsafe_code)]
 
 pub mod audio_utils;
+pub mod beamformer;
+pub mod enhancer;
 pub mod fft;
+pub mod postfilter;
+pub mod voice_enhance;
 
 pub use audio_utils::{
     soft_limit_pcm16, NATIVE_HOP_SAMPLES, NATIVE_SAMPLE_RATE_HZ, NATIVE_STEREO_SAMPLES,
 };
+pub use beamformer::Beamformer;
+pub use enhancer::{
+    DenoiseError, DualMicConfig, EnhancerMode, FrameMetrics, MonoWienerConfig, SpeechEnhancer,
+};
+pub use postfilter::CoherencePostfilter;
+pub use voice_enhance::VoiceEnhancer;
 
 /// Crate version string from Cargo metadata.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
